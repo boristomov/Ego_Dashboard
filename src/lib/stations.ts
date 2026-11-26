@@ -69,6 +69,8 @@ export type StationTake = {
   grabFailures?: number | null;
   /** Absent on takes recorded before the operator device judged its audio. */
   audio?: AudioVerdict | null;
+  /** Recorded with take audio switched off (narration added in post). */
+  audioOff?: boolean;
 };
 
 export type StationDay = {
@@ -335,9 +337,11 @@ export type StationShift = {
 
 /** The microphone on the operator device, as the recorder sees it. */
 export type StationAudio = {
-  /** "recording" | "ready" | "off" (dashboard) | "unavailable". */
+  /** "recording" | "ready" | "off" | "unavailable". */
   state: string;
   enabled: boolean;
+  /** Who set the current value: the dashboard switch or the rig's own. Absent on older recorders. */
+  enabledSource?: "dashboard" | "rig";
   available: boolean;
   problem?: string;
   levelDbfs?: number | null;
