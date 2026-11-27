@@ -149,6 +149,18 @@ const USERS: UserRecord[] = [
     allowedData: ["Full platform", "All buckets", "Client connections"],
     registryUser: "pedro",
   },
+  {
+    email: "sunil@aithoth.com",
+    salt: "21393acf17fc244c3dda278d71f2fb0f",
+    passwordHash:
+      "5f6313c7e0970662c10e140fd0f64208e86a766e61b547999ba59b7e1f3ea18e",
+    iterations: 310000,
+    role: "admin",
+    name: "Sunil",
+    company: "Thoth AI",
+    allowedData: ["Full platform", "All buckets", "Client connections"],
+    registryUser: "sunil",
+  },
 ];
 
 /**
