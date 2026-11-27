@@ -357,17 +357,20 @@ function micLine(audio: StationHeartbeat["audio"]): string {
 }
 
 /**
- * The station's audio switch. On unless turned off here; the rig itself has no
- * switch, so this is the only place it changes. Stations pick registry changes
- * up within a minute.
+ * The station's audio switch. The rig has its own switch too (station settings
+ * on the back screen); whichever was changed last applies, so this shows what the
+ * station is actually doing and every click here is a fresh save that wins.
+ * Stations pick registry changes up within a minute.
  */
 function AudioSetting({ station, settings }: { station: StationHeartbeat; settings: StationSettingsCtl }) {
   const rig = station.rig?.id || station.shift?.station || null;
-  const on = recordsAudio(settings.registry, rig);
+  const saved = recordsAudio(settings.registry, rig);
+  const audio = station.audio;
+  const rigSet = audio?.enabledSource === "rig";
+  const on = rigSet ? audio!.enabled : saved;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const audio = station.audio;
-  const syncing = !!audio && audio.enabled !== on;
+  const syncing = !!audio && !rigSet && audio.enabled !== on;
 
   const flip = async () => {
     if (!rig) return;
@@ -410,6 +413,12 @@ function AudioSetting({ station, settings }: { station: StationHeartbeat; settin
             )}
           </button>
         </div>
+        {rigSet && (
+          <div className="text-xs text-text-dim">
+            Set on the rig ({on ? "on" : "off"}). Changing it here overrides the rig.
+          </div>
+        )}
+        {!on && <div className="text-xs text-text-dim">Off: no mic and no mic check; narration is added after capture.</div>}
         {!settings.canEdit && <div className="text-xs text-text-dim">Sign in on the Admin page to change this.</div>}
         {syncing && <div className="text-xs text-amber-300">Saved; the station picks it up within a minute.</div>}
         {err && <div className="break-words text-xs text-red-300">{err}</div>}
@@ -1356,7 +1365,11 @@ function TakeRow({ take, narration }: { take: StationTake; narration?: Narration
           {take.audio?.ok && <span className="text-emerald-300/80">audio OK</span>}
         </div>
         {audioConcern && <div className="text-xs text-amber-300">Audio: {take.audio!.summary}</div>}
-        <NarrationLine narration={narration} />
+        {take.audioOff ? (
+          <div className="text-xs text-text-dim">audio off (narration in post)</div>
+        ) : (
+          <NarrationLine narration={narration} />
+        )}
       </div>
       {take.startedAt && (
         <span className="flex-shrink-0 text-xs text-text-dim">{relativeAge(Date.parse(take.startedAt))}</span>

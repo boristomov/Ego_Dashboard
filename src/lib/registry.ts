@@ -423,9 +423,11 @@ export type Assignment = {
 /**
  * Settings a station applies to itself, keyed by station number. A station
  * with no entry, or a field left unset, keeps the rig's default -- so audio
- * records unless someone turns it off here. Rigs have no switch of their own.
+ * records unless someone turns it off here. Rigs also have their own switch;
+ * whichever was changed last applies (the rig compares this record's
+ * provenance.updatedAt, so a save here after the rig's change wins).
  *
- * Read by the recorder's app/take_audio.py (station_audio_enabled).
+ * Read by the recorder's app/take_audio.py (station_audio_setting, AudioSwitch).
  */
 export type StationSettings = {
   id: string;
