@@ -48,6 +48,8 @@
 //   CLIENT_PROOF_SALT     random hex (public; the browser needs it)
 //   PROJECT_CLIENTS       {"<email>": {"proof": "<sha256 hex>", "name": "...", "projects": ["wirestock"]}}
 //   PROJECTS              optional, {"wirestock": "Wirestock", ...}; default below
+//   PROJECT_ACCESS        optional, {"wirestock-my": "wirestock"}: a project open to
+//                         every client of another; default below
 //   ALLOWED_ORIGIN        https://egodash.aithoth.com
 //   RAW_BUCKET            egodata-raw-prod-854929212137-us-west-2-an; without
 //                         it the Worker only reads
@@ -61,7 +63,10 @@ const GRANT_TTL_S = 6 * 3600;
 // Long enough to watch or download a large file over a slow link.
 const FILE_URL_TTL_S = 6 * 3600;
 const MAX_INDEX_BYTES = 8 << 20;
-const DEFAULT_PROJECTS = { wirestock: "Wirestock", samples: "Sample data" };
+const DEFAULT_PROJECTS = { wirestock: "Wirestock", "wirestock-my": "Wirestock MY", samples: "Sample data" };
+// Wirestock MY (the Malaysia collection, from 26 Nov 2026) is open to exactly the
+// clients who may open Wirestock, so PROJECT_CLIENTS needs no edit for it.
+const DEFAULT_ACCESS = { "wirestock-my": "wirestock" };
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const KEY_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+){0,4}$/;
 
@@ -226,6 +231,21 @@ function projects(env) {
   }
 }
 
+function sameAccess(env) {
+  try {
+    return env.PROJECT_ACCESS ? JSON.parse(env.PROJECT_ACCESS) : DEFAULT_ACCESS;
+  } catch {
+    return DEFAULT_ACCESS;
+  }
+}
+
+/** A client's projects: the ones it lists, plus any project open to the clients of one of those. Pure, for the self-test. */
+export function clientProjects(listed, all, access) {
+  const own = (listed || []).filter((p) => all.includes(p));
+  const extra = all.filter((p) => !own.includes(p) && access[p] && own.includes(access[p]));
+  return [...own, ...extra];
+}
+
 function clients(env) {
   try {
     return JSON.parse(env.PROJECT_CLIENTS || "{}");
@@ -250,8 +270,7 @@ export async function caller(request, env, nowMs = Date.now()) {
   if (c?.kind !== "project-client") return null;
   const account = clients(env)[c.sub];
   if (!account) return null;
-  const allowed = (account.projects || []).filter((p) => all.includes(p));
-  return { who: c.sub, admin: false, projects: allowed };
+  return { who: c.sub, admin: false, projects: clientProjects(account.projects, all, sameAccess(env)) };
 }
 
 /** A key the grant for `project` may open: inside projects/<project>/, no tricks. Pure, for the self-test. */
@@ -366,7 +385,7 @@ const entryId = (e) => e.clip_id || e.session;
 /** Fields only admins see: our own acceptance checks and where the raw take lives. */
 const INTERNAL_FIELDS = [
   "checks", "checks_passed", "sync", "quality_status", "interim", "capture_format", "raw_prefix", "task_as_recorded",
-  "relabel",
+  "relabel", "qa", "preview_dropped_pct",
 ];
 
 /** projects/<id>/tasks.json, {"tasks": [{name, category, activity, environment, topic}]}: what a recording may be relabelled to. */
@@ -534,7 +553,7 @@ export default {
         const token = await mint({ sub: email, kind: "project-client", exp }, env.CLIENT_TOKEN_SECRET);
         const all = projects(env);
         return json({ token, user: email, name: account.name || email, exp,
-          projects: (account.projects || []).filter((p) => p in all) });
+          projects: clientProjects(account.projects, Object.keys(all), sameAccess(env)) });
       }
 
       if (path === "/file" && request.method === "GET") {

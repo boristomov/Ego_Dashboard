@@ -1,0 +1,238 @@
+import { AlertTriangle, CheckCircle2, CircleDashed } from "lucide-react";
+import type { ProjectCheck } from "../lib/projectsApi";
+
+/*
+ * The QA checklist of one recording, for the internal team (never shown to a client:
+ * the projects Worker strips `checks` from a client's index).
+ *
+ * Every check comes from the publisher (scripts/wirestock_export.py for packaged
+ * clips, scripts/project_feed.py for takes not packaged yet). ok is true or false,
+ * or null for a check that cannot be decided yet (narration added in post).
+ */
+
+const LABEL: Record<string, string> = {
+  upload_complete: "All files uploaded",
+  clip_duration: "Length",
+  resolution: "Resolution",
+  frame_rate: "Frame rate",
+  video_timestamps_increasing: "Video timestamps in order",
+  dropped_frames_left: "Dropped frames, left",
+  dropped_frames_right: "Dropped frames, right",
+  longest_gap_left: "Longest freeze, left",
+  longest_gap_right: "Longest freeze, right",
+  recorder_report: "Station's own report",
+  exposure_brightness: "Exposure (brightness)",
+  imu_timestamps_increasing: "IMU timestamps in order",
+  imu_samples: "IMU sample rate",
+  camera_stability: "Head steadiness",
+  calibration_present: "Camera calibration",
+  sync_residual_p99: "Sync residual p99 (ms)",
+  sync_total_offset: "Total sync offset (ms)",
+  narration_audio_present: "Narration",
+  task_category: "Task category",
+  task_category_in_pilot_scope: "Category in the brief",
+  environment: "Environment label",
+  site_location: "Site",
+  operator_recorded: "Operator signed in",
+  clock_set: "Rig clock set",
+  consent_reference: "Consent reference",
+};
+
+const GROUPS: { name: string; ids: (id: string) => boolean }[] = [
+  {
+    name: "Picture",
+    ids: (id) =>
+      [
+        "clip_duration", "resolution", "frame_rate", "video_timestamps_increasing", "dropped_frames_left",
+        "dropped_frames_right", "longest_gap_left", "longest_gap_right", "recorder_report", "exposure_brightness",
+      ].includes(id) || id.startsWith("delivered_frames_"),
+  },
+  {
+    name: "Motion and sync",
+    ids: (id) =>
+      ["imu_timestamps_increasing", "imu_samples", "camera_stability", "calibration_present", "sync_residual_p99", "sync_total_offset"].includes(id),
+  },
+  { name: "Narration", ids: (id) => id.startsWith("narration") || id.startsWith("audio") },
+  {
+    name: "Labels and site",
+    ids: (id) =>
+      ["task_category", "task_category_in_pilot_scope", "environment", "site_location", "operator_recorded", "clock_set", "consent_reference"].includes(id),
+  },
+  { name: "Upload", ids: (id) => id === "upload_complete" },
+];
+
+export function checkLabel(id: string): string {
+  if (LABEL[id]) return LABEL[id];
+  if (id.startsWith("delivered_frames_")) return `Frames delivered, ${id.endsWith("_right.mp4") ? "right" : "left"}`;
+  return id.replace(/_/g, " ");
+}
+
+export function fmtValue(v: unknown): string {
+  if (v == null) return "";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(3).replace(/\.?0+$/, "");
+  return String(v);
+}
+
+export type QaCounts = { pass: number; fail: number; todo: number };
+
+export function qaCounts(checks: ProjectCheck[] | undefined): QaCounts {
+  const c = { pass: 0, fail: 0, todo: 0 };
+  for (const k of checks ?? []) {
+    if (k.ok === true) c.pass++;
+    else if (k.ok === false) c.fail++;
+    else c.todo++;
+  }
+  return c;
+}
+
+const byId = (checks: ProjectCheck[] | undefined, id: string) => checks?.find((c) => c.id === id);
+
+type Tone = "ok" | "bad" | "none";
+
+const TONE: Record<Tone, string> = {
+  ok: "border-emerald-500/40 bg-emerald-500/10 text-emerald-200",
+  bad: "border-red-500/50 bg-red-500/15 text-red-200",
+  none: "border-border bg-input/50 text-text-dim",
+};
+
+function worst(checks: ProjectCheck[] | undefined, ids: string[]): { tone: Tone; value: number | null; limit?: string } {
+  const found = ids.map((id) => byId(checks, id)).filter(Boolean) as ProjectCheck[];
+  if (!found.length) return { tone: "none", value: null };
+  const nums = found.map((c) => (typeof c.value === "number" ? c.value : null)).filter((n): n is number => n != null);
+  const failed = found.some((c) => c.ok === false);
+  return { tone: failed ? "bad" : found.every((c) => c.ok === true) ? "ok" : "none", value: nums.length ? Math.max(...nums) : null, limit: found[0].limit };
+}
+
+/** The measurements people look at first, always visible on the card. */
+export function QaStrip({ checks, durationSec }: { checks: ProjectCheck[] | undefined; durationSec: number | null }) {
+  if (!checks?.length) return null;
+  const drops = worst(checks, ["dropped_frames_left", "dropped_frames_right"]);
+  const gap = worst(checks, ["longest_gap_left", "longest_gap_right"]);
+  const len = worst(checks, ["clip_duration"]);
+  const light = worst(checks, ["exposure_brightness"]);
+  const imu = worst(checks, ["imu_samples"]);
+  const steady = worst(checks, ["camera_stability"]);
+  const chips: { label: string; value: string; tone: Tone; title: string }[] = [
+    { label: "Drops", value: drops.value == null ? "?" : `${drops.value.toFixed(2)}%`, tone: drops.tone, title: `Worst eye, ${drops.limit ?? "<= 0.5 %"}` },
+    { label: "Freeze", value: gap.value == null ? "?" : `${gap.value.toFixed(2)}s`, tone: gap.tone, title: `Longest gap, worst eye, ${gap.limit ?? "<= 0.5 s"}` },
+    {
+      label: "Length",
+      value: durationSec == null ? "?" : `${Math.floor(durationSec / 60)}:${String(Math.round(durationSec % 60)).padStart(2, "0")}`,
+      tone: len.tone,
+      title: len.limit ?? "60-1200 s",
+    },
+    { label: "Light", value: light.value == null ? "?" : String(Math.round(light.value)), tone: light.tone, title: `Mean brightness, ${light.limit ?? "40-225 of 255"}` },
+    { label: "IMU", value: imu.value == null ? "?" : `${Math.round(imu.value * 100)}%`, tone: imu.tone, title: imu.limit ?? ">= 90 % of 200 Hz" },
+    { label: "Steady", value: steady.value == null ? "?" : `${steady.value.toFixed(1)}%`, tone: steady.tone, title: `Frames with fast head motion, ${steady.limit ?? "<= 15 %"}` },
+  ].filter((c) => c.tone !== "none" || c.value !== "?");
+  return (
+    <div className="grid grid-cols-3 gap-1">
+      {chips.map((c) => (
+        <div key={c.label} className={`rounded-md border px-1.5 py-1 leading-tight ${TONE[c.tone]}`} title={c.title}>
+          <div className="text-[0.58rem] font-semibold uppercase tracking-wider opacity-75">{c.label}</div>
+          <div className="font-mono text-[0.78rem] font-semibold tabular-nums">{c.value}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Row({ c }: { c: ProjectCheck }) {
+  const value = fmtValue(c.value);
+  return (
+    <li className="flex items-start gap-1.5 py-0.5" title={c.note}>
+      {c.ok === true ? (
+        <CheckCircle2 size={13} className="mt-[1px] shrink-0 text-emerald-400" aria-label="pass" />
+      ) : c.ok === false ? (
+        <AlertTriangle size={13} className="mt-[1px] shrink-0 text-red-400" aria-label="fail" />
+      ) : (
+        <CircleDashed size={13} className="mt-[1px] shrink-0 text-text-dim" aria-label="to do" />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className={c.ok === false ? "font-medium text-red-200" : "text-text"}>{checkLabel(c.id)}</span>
+        {value && <span className="ml-1 font-mono text-text-muted">{value}</span>}
+        {c.limit && <span className="ml-1 text-text-dim">({c.limit})</span>}
+        {c.note && (c.ok !== true || c.id === "recorder_report") && <span className="block text-[0.68rem] text-text-dim">{c.note}</span>}
+      </span>
+    </li>
+  );
+}
+
+/** Failing checks always shown; the whole list, grouped, one click away. */
+export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) {
+  if (!checks?.length) {
+    return (
+      <div className="rounded-md border border-dashed border-border px-2 py-1.5 text-[0.7rem] text-text-dim">
+        QA not run yet for this recording.
+      </div>
+    );
+  }
+  const n = qaCounts(checks);
+  const failing = checks.filter((c) => c.ok === false);
+  const used = new Set<string>();
+  const groups = [...GROUPS, { name: "Other", ids: () => true }]
+    .map((g) => {
+      const list = checks.filter((c) => !used.has(c.id) && g.ids(c.id));
+      list.forEach((c) => used.add(c.id));
+      return { name: g.name, list };
+    })
+    .filter((g) => g.list.length);
+  return (
+    <div className="flex flex-col gap-1.5 text-[0.74rem]">
+      {failing.length > 0 && (
+        <ul className="rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1">
+          {failing.map((c) => (
+            <Row key={c.id} c={c} />
+          ))}
+        </ul>
+      )}
+      <details className="rounded-md border border-border bg-input/40 px-2 py-1">
+        <summary className="cursor-pointer select-none text-text-muted">
+          Full checklist: {n.pass} pass{n.fail ? `, ${n.fail} fail` : ""}
+          {n.todo ? `, ${n.todo} to do` : ""}
+        </summary>
+        <div className="mt-1 flex flex-col gap-1.5">
+          {groups.map((g) => {
+            const gc = qaCounts(g.list);
+            return (
+              <div key={g.name}>
+                <div className="flex items-center justify-between border-b border-border/60 pb-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-text-muted">
+                  <span>{g.name}</span>
+                  <span className={gc.fail ? "text-red-300" : "text-emerald-300"}>
+                    {gc.pass}/{g.list.length}
+                  </span>
+                </div>
+                <ul>
+                  {[...g.list.filter((c) => c.ok === false), ...g.list.filter((c) => c.ok !== false)].map((c) => (
+                    <Row key={c.id} c={c} />
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+/** The QA chip on the thumbnail. */
+export function QaBadge({ checks }: { checks: ProjectCheck[] | undefined }) {
+  if (!checks?.length) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/55 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white/80 backdrop-blur">
+        <CircleDashed size={11} /> QA not run
+      </span>
+    );
+  }
+  const n = qaCounts(checks);
+  return n.fail ? (
+    <span className="inline-flex items-center gap-1 rounded-md border border-red-400/60 bg-red-600/70 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white backdrop-blur">
+      <AlertTriangle size={11} /> {n.fail} check{n.fail === 1 ? "" : "s"} fail
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/60 bg-emerald-600/70 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white backdrop-blur">
+      <CheckCircle2 size={11} /> QA pass{n.todo ? ` · ${n.todo} to do` : ""}
+    </span>
+  );
+}

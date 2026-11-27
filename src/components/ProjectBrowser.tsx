@@ -1,8 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
   Clock,
   Download,
   DownloadCloud,
@@ -44,6 +42,7 @@ import {
 import { formatBytes, formatDateTime, formatDuration, formatHours } from "../lib/session";
 import { badgeRank, fileBadge } from "../lib/projectFiles";
 import { ProjectDownloadModal } from "./ProjectDownloadModal";
+import { QaBadge, QaChecklist, QaStrip, checkLabel } from "./QaChecklist";
 import { itemFlagKey, matchesFlagFilter, useFlags, type FlagFilter } from "../context/Flags";
 import { FlagNote, FlagsSignInHint, ReviewButtons, ReviewChips, flagFilterOptions, useMarkCounts } from "./FlagControl";
 
@@ -62,7 +61,7 @@ export type Item = {
   station: string | null;
   resolution: string;
   fps: unknown;
-  checksPassed?: boolean;
+  checksPassed?: boolean | null;
   checks?: ProjectCheck[];
   inDelivery?: boolean;
   preview?: string | null;
@@ -74,6 +73,7 @@ export type Item = {
   files: ProjectFile[];
   sample: boolean;
   relabel?: ProjectClip["relabel"];
+  qa?: ProjectClip["qa"];
 };
 
 function fromClip(c: ProjectClip): Item {
@@ -99,6 +99,7 @@ function fromClip(c: ProjectClip): Item {
     files: c.files,
     sample: false,
     relabel: c.relabel,
+    qa: c.qa,
   };
 }
 
@@ -133,39 +134,6 @@ const BADGE_TONE: Record<string, string> = {
 };
 const BADGE_DEFAULT = "border-slate-400/40 bg-slate-400/10 text-slate-300";
 
-const CHECK_LABEL: Record<string, string> = {
-  clip_duration: "Clip length",
-  resolution: "Resolution",
-  frame_rate: "Frame rate",
-  video_timestamps_increasing: "Video timestamps increasing",
-  dropped_frames_left: "Dropped frames (left)",
-  dropped_frames_right: "Dropped frames (right)",
-  longest_gap_left: "Longest gap (left)",
-  longest_gap_right: "Longest gap (right)",
-  imu_timestamps_increasing: "IMU timestamps increasing",
-  imu_samples: "IMU sample rate",
-  camera_stability: "Camera stability",
-  sync_residual_p99: "Sync residual p99 (ms)",
-  sync_total_offset: "Total sync offset (ms)",
-  narration_audio_present: "Narration audio",
-  task_category: "Task category",
-  task_category_in_pilot_scope: "Category in pilot scope",
-  environment: "Environment label",
-  consent_reference: "Consent reference",
-};
-
-function checkLabel(id: string): string {
-  if (CHECK_LABEL[id]) return CHECK_LABEL[id];
-  if (id.startsWith("delivered_frames_")) return `Frames delivered (${id.endsWith("_right.mp4") ? "right" : "left"})`;
-  return id.replace(/_/g, " ");
-}
-
-function fmtValue(v: unknown): string {
-  if (v == null) return "—";
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(3).replace(/\.?0+$/, "");
-  return String(v);
-}
-
 /**
  * "Client view" for screen-sharing on client calls: the browser exactly as a client login shows it.
  * Mirrors the projects Worker's viewIndex for clients: only the delivery's entries, without the
@@ -174,7 +142,7 @@ function fmtValue(v: unknown): string {
 const CLIENT_VIEW_KEY = "egodash:projectClientView";
 const CLIENT_HIDDEN_FIELDS = [
   "checks", "checks_passed", "sync", "quality_status", "interim", "capture_format", "raw_prefix", "task_as_recorded",
-  "relabel", "in_delivery",
+  "relabel", "in_delivery", "qa", "preview_dropped_pct",
 ];
 
 function asClientDoc(doc: ProjectDoc): ProjectDoc {
@@ -215,7 +183,8 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
   const [showSignIn, setShowSignIn] = useState(false);
   const [search, setSearch] = useState("");
   const [task, setTask] = useState("");
-  const [checks, setChecks] = useState<"all" | "pass" | "fail" | "delivery">("all");
+  const [checks, setChecks] = useState<"all" | "pass" | "fail" | "delivery" | "unchecked">("all");
+  const [failing, setFailing] = useState("");
   const [flagFilter, setFlagFilter] = useState<FlagFilter>("all");
   const flags = useFlags();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -316,11 +285,20 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
       if (!asClient && checks === "pass" && i.checksPassed !== true) return false;
       if (!asClient && checks === "fail" && i.checksPassed !== false) return false;
       if (!asClient && checks === "delivery" && !i.inDelivery) return false;
+      if (!asClient && checks === "unchecked" && i.checks?.length) return false;
+      if (!asClient && failing && !i.checks?.some((c) => c.id === failing && c.ok === false)) return false;
       if (q && !`${i.title} ${i.subtitle} ${i.description ?? ""}`.toLowerCase().includes(q)) return false;
       if (flags.enabled && !asClient && !matchesFlagFilter(flagFilter, itemFlagKey(project, i), flags)) return false;
       return true;
     });
-  }, [items, search, task, checks, flags, flagFilter, project, asClient]);
+  }, [items, search, task, checks, failing, flags, flagFilter, project, asClient]);
+
+  // Which checks fail, and on how many recordings: the QA summary's chips.
+  const failCounts = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const i of items) for (const c of i.checks ?? []) if (c.ok === false) n.set(c.id, (n.get(c.id) ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1]);
+  }, [items]);
 
   const flagKeys = useMemo(() => items.map((i) => itemFlagKey(project, i)), [items, project]);
   const markCounts = useMarkCounts(flagKeys);
@@ -442,6 +420,25 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
         )}
       </div>
 
+      {hasChecks && !asClient && failCounts.length > 0 && (
+        <div className="panel flex flex-wrap items-center gap-1.5 px-3 py-2 text-[0.72rem]">
+          <span className="mr-1 font-semibold uppercase tracking-wider text-text-muted">Most common failures</span>
+          {failCounts.slice(0, 8).map(([id, n]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFailing((f) => (f === id ? "" : id))}
+              className={`rounded-md border px-2 py-0.5 transition ${
+                failing === id ? "border-red-400 bg-red-500/30 text-white" : "border-red-500/40 bg-red-500/10 text-red-200 hover:bg-red-500/20"
+              }`}
+              title={failing === id ? "Show every recording again" : `Show only the recordings failing ${checkLabel(id)}`}
+            >
+              {checkLabel(id)} <span className="font-mono tabular-nums">{n}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="panel flex flex-wrap items-center gap-2 p-3">
         <label className="relative min-w-[14rem] flex-1">
           <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-dim" />
@@ -465,7 +462,18 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
             <option value="all">All recordings</option>
             <option value="pass">All checks pass</option>
             <option value="fail">Some checks fail</option>
+            {items.some((i) => !i.checks?.length && !i.sample) && <option value="unchecked">QA not run yet</option>}
             {items.some((i) => i.inDelivery) && <option value="delivery">In client delivery</option>}
+          </select>
+        )}
+        {hasChecks && !asClient && failCounts.length > 0 && (
+          <select className="input-base !w-auto !py-1.5" value={failing} onChange={(e) => setFailing(e.target.value)} aria-label="Failing check">
+            <option value="">Any check</option>
+            {failCounts.map(([id, n]) => (
+              <option key={id} value={id}>
+                Fails: {checkLabel(id)} ({n})
+              </option>
+            ))}
           </select>
         )}
         {flags.enabled && !asClient && (
@@ -695,7 +703,6 @@ const ItemCard = memo(function ItemCard({
   const [relabeling, setRelabeling] = useState(false);
   const canRelabel = doc.admin && !item.sample && !!doc.tasks?.length;
   const bytes = item.files.reduce((n, f) => n + (f.bytes || 0), 0);
-  const failing = (item.checks ?? []).filter((c) => !c.ok);
   const main = item.files.find((f) => fileBadge(f.name, item.id) === "MP4 L");
   const canPlay = !!item.preview;
   const flagKey = itemFlagKey(doc.project, item);
@@ -736,16 +743,8 @@ const ItemCard = memo(function ItemCard({
         <div className="absolute left-2 top-2 flex gap-1">
           {item.sample ? (
             <SampleChip />
-          ) : doc.admin && item.checks ? (
-            item.checksPassed ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok/20 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wider text-emerald-200 backdrop-blur">
-                <CheckCircle2 size={10} /> All checks pass
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-md border border-warn/50 bg-warn/20 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wider text-amber-200 backdrop-blur">
-                <AlertTriangle size={10} /> {failing.length} check{failing.length === 1 ? "" : "s"} fail
-              </span>
-            )
+          ) : doc.admin ? (
+            <QaBadge checks={item.checks} />
           ) : null}
           {doc.admin && item.inDelivery && (
             <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/25 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wider text-sky-100 backdrop-blur">
@@ -861,32 +860,18 @@ const ItemCard = memo(function ItemCard({
           </p>
         )}
 
-        {doc.admin && item.checks && (
-          <details className="rounded-md border border-border bg-input/40 px-2 py-1 text-[0.68rem]">
-            <summary className="cursor-pointer select-none text-text-muted">
-              Acceptance checks: {item.checks.length - failing.length} of {item.checks.length} pass
-            </summary>
-            <ul className="mt-1 flex flex-col gap-0.5">
-              {[...failing, ...item.checks.filter((c) => c.ok)].map((c) => (
-                <li key={c.id} className="flex items-start gap-1.5" title={c.note}>
-                  {c.ok ? (
-                    <CheckCircle2 size={11} className="mt-[1px] shrink-0 text-emerald-400" />
-                  ) : (
-                    <AlertTriangle size={11} className="mt-[1px] shrink-0 text-amber-400" />
-                  )}
-                  <span className="flex-1 text-text-muted">
-                    {checkLabel(c.id)}
-                    <span className="text-text-dim">
-                      {" "}
-                      {fmtValue(c.value)}
-                      {c.limit ? ` (${c.limit})` : ""}
-                    </span>
-                    {!c.ok && c.note && <span className="block text-text-dim">{c.note}</span>}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </details>
+        {doc.admin && !item.sample && (
+          <div className="flex flex-col gap-1.5">
+            <QaStrip checks={item.checks} durationSec={item.durationSec} />
+            {item.qa && (item.qa.site || item.qa.operator) && (
+              <div className="text-[0.66rem] text-text-dim">
+                {item.qa.site && <>Site {item.qa.site}</>}
+                {item.qa.site && item.qa.operator && " · "}
+                {item.qa.operator && <>operator {item.qa.operator}</>}
+              </div>
+            )}
+            <QaChecklist checks={item.checks} />
+          </div>
         )}
 
         <div className="mt-auto flex flex-wrap gap-1 pt-1">

@@ -21,7 +21,7 @@ import { FlagsProvider, matchesFlagFilter, sessionFlagKey, useFlags } from "../c
 // batch well before it scrolls into view so growth is imperceptible.
 const BATCH_SIZE = 24;
 
-const PROJECT_TITLES: Record<string, string> = { wirestock: "Wirestock", samples: "Sample data" };
+const PROJECT_TITLES: Record<string, string> = { wirestock: "Wirestock", "wirestock-my": "Wirestock MY", samples: "Sample data" };
 
 export function CataloguePage() {
   return (

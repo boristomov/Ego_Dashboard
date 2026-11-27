@@ -110,7 +110,7 @@ const USERS: UserRecord[] = [
     role: "client",
     name: "Wirestock",
     company: "Wirestock",
-    allowedData: ["Welcome", "Data browser (demo dataset)", "Wirestock project", "Sample data"],
+    allowedData: ["Welcome", "Data browser (demo dataset)", "Wirestock project", "Wirestock MY project", "Sample data"],
     projects: ["wirestock", "samples"],
   },
   {
@@ -175,10 +175,16 @@ export function registryUserFor(input: string): string {
 }
 
 /** The project deliveries an account is offered (admins: all of them). */
+/** A project open to every client of another (mirrors DEFAULT_ACCESS in infra/projects/worker.js). */
+const SAME_ACCESS: Record<string, string> = { "wirestock-my": "wirestock" };
+
 export function userProjects(email: string | undefined, role: Role): string[] | "all" {
   if (role === "admin") return "all";
   const u = USERS.find((x) => x.email.toLowerCase() === (email || "").toLowerCase());
-  return u?.projects ?? [];
+  const own = u?.projects ?? [];
+  const extra = Object.keys(SAME_ACCESS).filter((p) => !own.includes(p) && own.includes(SAME_ACCESS[p]));
+  // Right after the project it follows, so the tabs read Wirestock, Wirestock MY, ...
+  return own.flatMap((p) => [p, ...extra.filter((x) => SAME_ACCESS[x] === p)]);
 }
 
 export function listUsers(): UserInfo[] {

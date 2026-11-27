@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, deleteTargets, fileKey, mint, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, clientProjects, deleteTargets, fileKey, mint, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -51,7 +51,12 @@ const req = (path, init = {}, token) =>
   check(a?.admin && a.projects.includes("wirestock") && a.projects.includes("samples"), "a registry token is an admin with every project");
   const client = await mint({ sub: "buyer@client.example", kind: "project-client", exp: now() + 60 }, CLIENT_TOKEN_SECRET);
   const c = await caller(asReq(client), env);
-  check(c && !c.admin && c.projects.join() === "wirestock", "a client sees only its own, known projects");
+  check(c && !c.admin && c.projects.join() === "wirestock,wirestock-my", "a client sees only its own, known projects, and Wirestock MY with Wirestock");
+  check(a.projects.includes("wirestock-my"), "an admin opens Wirestock MY");
+  const all = ["wirestock", "wirestock-my", "samples"], access = { "wirestock-my": "wirestock" };
+  check(clientProjects(["samples"], all, access).join() === "samples", "no Wirestock, no Wirestock MY");
+  check(clientProjects(["wirestock-my"], all, access).join() === "wirestock-my", "Wirestock MY alone does not open Wirestock");
+  check(clientProjects(["wirestock", "wirestock-my"], all, access).join() === "wirestock,wirestock-my", "listed twice, still once");
   const ghost = await mint({ sub: "gone@client.example", kind: "project-client", exp: now() + 60 }, CLIENT_TOKEN_SECRET);
   check((await caller(asReq(ghost), env)) === null, "a removed client is locked out at once");
   const forged = await mint({ sub: "buyer@client.example", kind: "project-client", exp: now() + 60 }, SESSION_SECRET);

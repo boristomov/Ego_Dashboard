@@ -24,7 +24,8 @@ export class ProjectsApiError extends Error {
   }
 }
 
-export type ProjectCheck = { id: string; ok: boolean; value?: unknown; limit?: string; note?: string };
+/** ok null: not decided yet (e.g. narration added in post); never a failure. */
+export type ProjectCheck = { id: string; ok: boolean | null; value?: unknown; limit?: string; note?: string };
 export type ProjectFile = { name: string; label: string; bytes: number; sha256?: string | null };
 
 /** One Wirestock clip (scripts/wirestock_publish.py, clip_entry). */
@@ -44,7 +45,7 @@ export type ProjectClip = {
   fps: number;
   device_model?: string;
   narration?: { language?: string; style?: string };
-  checks_passed: boolean;
+  checks_passed: boolean | null;
   /** Admins only: whether the clip is in projects/<id>/delivery.json, i.e. what the client sees. */
   in_delivery?: boolean;
   checks: ProjectCheck[];
@@ -57,6 +58,10 @@ export type ProjectClip = {
   files: ProjectFile[];
   /** Admins only: relabelled in the data browser; set until the publisher has updated the clip's files. */
   relabel?: { task_name: string; from?: string | null; by?: string; at?: string } | null;
+  /** Admins only (scripts/project_feed.py): facts behind the checklist. */
+  qa?: { site?: string; operator?: string; brightness?: number | null; checked_at?: string } | null;
+  /** A preview-only card: the take is not packaged yet. */
+  unpackaged?: boolean;
 };
 
 /** A task a recording can be relabelled to (projects/<id>/tasks.json). */
