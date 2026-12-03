@@ -748,7 +748,15 @@ export function registryWarnings(reg: Registry): string[] {
   }
   const tasks = new Map(reg.tasks.map((t) => [t.id, t]));
   for (const a of activeAssignments(reg)) {
-    const t = tasks.get(a.taskId);
+    if (a.projectId) {
+      const p = projectById(reg, a.projectId);
+      if (!p || p.state !== "active") {
+        out.push(`${describeTarget(a.target, reg.operators)} is on project "${p?.name ?? a.projectId}", which is not active, so the station ignores it`);
+        continue;
+      }
+      if (!a.taskId) continue;
+    }
+    const t = a.taskId ? tasks.get(a.taskId) : undefined;
     if (!t || t.state !== "active") {
       out.push(
         `${describeTarget(a.target, reg.operators)} is assigned "${t?.name ?? a.taskId}", ` +
