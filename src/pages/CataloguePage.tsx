@@ -32,9 +32,9 @@ export function CataloguePage() {
 }
 
 function DataBrowser() {
-  const { session, role } = useAuth();
+  const { session } = useAuth();
   const [params, setParams] = useSearchParams();
-  const allowed = userProjects(session?.email, role);
+  const allowed = userProjects(session);
   const projects = !PROJECTS_CONFIGURED
     ? []
     : allowed === "all"

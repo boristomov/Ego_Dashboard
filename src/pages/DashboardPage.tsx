@@ -25,7 +25,7 @@ import {
 
 export function DashboardPage() {
   const { loading, sessions, error } = useCatalogue();
-  const { isAdmin } = useAuth();
+  const { isDev } = useAuth();
 
   const counts = useMemo(() => summarize(sessions), [sessions]);
 
@@ -154,7 +154,8 @@ export function DashboardPage() {
       </div>
 
       {/* Admin-only: client registry preview + client/public activity feed. */}
-      {isAdmin && <AdminActivityPanels />}
+      {/* Client and visitor activity: Client connections data, so Devs only. */}
+      {isDev && <AdminActivityPanels />}
 
       <div className="flex items-center justify-between rounded-xl border border-border bg-panel/40 px-5 py-4">
         <div>

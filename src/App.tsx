@@ -11,6 +11,8 @@ import { WelcomePage } from "./pages/WelcomePage";
 import { PrivacyPage } from "./pages/PrivacyPage";
 import { TwinPage } from "./pages/TwinPage";
 import { AnnotationsPage } from "./pages/AnnotationsPage";
+import { SetupPasswordPage } from "./pages/SetupPasswordPage";
+import { MyPage } from "./pages/MyPage";
 import { AccessProvider } from "./context/AccessGate";
 import { AuthProvider, useAuth } from "./context/Auth";
 
@@ -25,7 +27,7 @@ export default function App() {
 }
 
 function AppRoutes() {
-  const { role, isTeam, isAdmin } = useAuth();
+  const { role, isTeam, isAdmin, isDev } = useAuth();
 
   // Clients see the welcome walkthrough and the data browser — no internal
   // pages. Signed-in clients are exempt from the public transfer allowance.
@@ -37,13 +39,28 @@ function AppRoutes() {
           <Route path="/welcome" element={<WelcomePage />} />
           <Route path="/catalogue" element={<CataloguePage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path="/setup" element={<SetupPasswordPage />} />
           <Route path="*" element={<Navigate to="/welcome" replace />} />
         </Route>
       </Routes>
     );
   }
 
-  // Admin + R&D see the full platform.
+  // Operators: their own performance dashboard, nothing else.
+  if (role === "operator") {
+    return (
+      <Routes>
+        <Route element={<Layout />}>
+          <Route path="/me" element={<MyPage />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path="/setup" element={<SetupPasswordPage />} />
+          <Route path="*" element={<Navigate to="/me" replace />} />
+        </Route>
+      </Routes>
+    );
+  }
+
+  // Devs and Leads see the full platform; Client connections is Devs only.
   if (isTeam) {
     return (
       <Routes>
@@ -57,7 +74,9 @@ function AppRoutes() {
         {isAdmin && <Route path="/twin" element={<TwinPage />} />}
         {isAdmin && <Route path="/annotations" element={<AnnotationsPage />} />}
         {isAdmin && <Route path="/admin" element={<AdminPage />} />}
-        {isAdmin && <Route path="/clients" element={<ClientConnectionsPage />} />}
+        {isDev && <Route path="/clients" element={<ClientConnectionsPage />} />}
+        <Route path="/me" element={<MyPage />} />
+        <Route path="/setup" element={<SetupPasswordPage />} />
         <Route path="/privacy" element={<PrivacyPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Route>
@@ -74,6 +93,7 @@ function AppRoutes() {
         <Route path="/welcome" element={<WelcomePage />} />
         <Route path="/catalogue" element={<CataloguePage />} />
         <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/setup" element={<SetupPasswordPage />} />
         <Route path="*" element={<Navigate to="/welcome" replace />} />
       </Route>
     </Routes>

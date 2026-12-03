@@ -12,6 +12,7 @@ import {
   Plus,
   ScanLine,
   Trophy,
+  UserCog,
   Users,
 } from "lucide-react";
 import { useRegistry } from "../hooks/useRegistry";
@@ -35,6 +36,7 @@ import {
 } from "../lib/registry";
 import { AssignmentsBoard } from "../components/admin/AssignmentsBoard";
 import { StaffTab } from "../components/admin/StaffTab";
+import { AccountsTab } from "../components/admin/AccountsTab";
 import {
   RegistryAuthBar,
   useRegistryAuth,
@@ -57,12 +59,13 @@ import {
  * anything, and this bundle is static and public.
  */
 
-type Tab = "assignments" | "tasks" | "staff" | "assets" | "environments" | "performance";
+type Tab = "assignments" | "tasks" | "staff" | "accounts" | "assets" | "environments" | "performance";
 
 const TABS: { id: Tab; label: string; icon: typeof ClipboardList }[] = [
   { id: "assignments", label: "Assignments", icon: Link2 },
   { id: "tasks", label: "Tasks", icon: ClipboardList },
   { id: "staff", label: "Staff", icon: Users },
+  { id: "accounts", label: "Accounts", icon: UserCog },
   { id: "assets", label: "3D assets", icon: Package },
   { id: "environments", label: "Environments", icon: Layers },
   { id: "performance", label: "Performance", icon: Trophy },
@@ -95,6 +98,7 @@ export function AdminPage() {
     assignments: activeAssignments(registry).length,
     tasks: registry.tasks.length,
     staff: registry.operators.filter((o) => o.state !== "retired").length,
+    accounts: 0,
     assets: registry.assets.length,
     environments: registry.environments.length,
     performance: registry.operators.length,
@@ -150,9 +154,11 @@ export function AdminPage() {
           >
             <t.icon size={17} />
             {t.label}
-            <span className="rounded-full bg-input px-2 py-0.5 text-xs text-text-dim">
-              {counts[t.id]}
-            </span>
+            {t.id !== "accounts" && (
+              <span className="rounded-full bg-input px-2 py-0.5 text-xs text-text-dim">
+                {counts[t.id]}
+              </span>
+            )}
           </button>
         ))}
 
@@ -209,6 +215,7 @@ export function AdminPage() {
           onEdit={(r) => setEditing({ kind: "operator", record: r })}
         />
       )}
+      {tab === "accounts" && <AccountsTab registry={registry} canEdit={canEdit} />}
       {tab === "assets" && (
         <AssetsTab
           assets={registry.assets}
@@ -278,6 +285,7 @@ const NEW_ACTION: Record<Tab, string> = {
   assignments: "Assign a task",
   tasks: "New task",
   staff: "Add staff member",
+  accounts: "",
   assets: "New asset",
   environments: "New environment",
   performance: "",

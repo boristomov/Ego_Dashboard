@@ -19,12 +19,14 @@ import {
   MonitorPlay,
   Glasses,
   ScanSearch,
+  Gauge,
 } from "lucide-react";
 import { useHealth } from "../hooks/useHealth";
 import { DATA_SOURCE } from "../lib/api";
 import { formatTimeLeft, linkHealthFromSnapshot } from "../lib/downloadUrl";
 import { useInstances } from "../hooks/useInstances";
 import { useAuth } from "../context/Auth";
+import { ROLE_LABEL } from "../lib/roles";
 import { SignInModal } from "./SignInModal";
 import { ARTIFACT_LEGEND, EXHIBIT_URL } from "../lib/artifacts";
 
@@ -43,6 +45,8 @@ const ADMIN_NAV = [
   { to: "/clients", label: "Client connections", icon: Users },
 ];
 
+const OPERATOR_NAV = [{ to: "/me", label: "My performance", icon: Gauge }];
+
 const PUBLIC_NAV = [
   { to: "/welcome", label: "Welcome", icon: Sparkles },
   { to: "/catalogue", label: "Data Browser", icon: FolderOpen },
@@ -53,14 +57,19 @@ export function Layout() {
   const { snapshot: instSnap, instances } = useInstances();
   const navigate = useNavigate();
   const location = useLocation();
-  const { session, role, isTeam, isAdmin, signOut } = useAuth();
+  const { session, role, isTeam, isAdmin, isDev, signOut } = useAuth();
   const [showSignIn, setShowSignIn] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const working = instances.filter((i) => i.live?.status === "working").length;
   const reachable = instances.filter((i) => i.live).length;
 
-  // Clients get the same welcome + data-browser nav as public visitors.
-  const nav = isTeam ? [...TEAM_NAV, ...(isAdmin ? ADMIN_NAV : [])] : PUBLIC_NAV;
+  // Leads see everything but Client connections; clients the same welcome +
+  // data-browser nav as public visitors; operators only their own dashboard.
+  const nav = isTeam
+    ? [...TEAM_NAV, ...(isAdmin ? ADMIN_NAV.filter((n) => isDev || n.to !== "/clients") : [])]
+    : role === "operator"
+      ? OPERATOR_NAV
+      : PUBLIC_NAV;
 
   // Close the mobile drawer on navigation.
   useEffect(() => {
@@ -111,12 +120,12 @@ export function Layout() {
         )}
 
         {/* Public visitors get a gentle nudge toward signing in. */}
-        {!isTeam && role !== "client" && (
+        {!isTeam && role !== "client" && role !== "operator" && (
           <div className="mt-4 rounded-md border border-border bg-panel/60 px-3 py-3 text-[0.7rem] leading-relaxed text-text-muted">
             <div className="font-semibold text-text">Demo access</div>
             <p className="mt-1">
-              You're viewing the public demo dataset. R&amp;D and admins can
-              sign in for the full platform.
+              You're viewing the public demo dataset. The team, clients and
+              operators can sign in for their own pages.
             </p>
             <button
               onClick={() => setShowSignIn(true)}
@@ -321,7 +330,7 @@ export function Layout() {
                     {session.name}
                   </span>
                   <span className="text-[0.6rem] uppercase tracking-wider text-text-muted">
-                    {session.role}
+                    {ROLE_LABEL[session.role]}
                   </span>
                 </div>
                 <button

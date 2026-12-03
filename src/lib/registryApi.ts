@@ -125,55 +125,107 @@ async function req<T>(
   return body as T;
 }
 
-/**
- * Exchange a password for a session token.
- *
- * `user` is a person's name rather than a shared "admin", because it ends up
- * in `provenance.updatedBy` on every record they touch — an audit trail that
- * says "admin" for everyone answers none of the questions it exists for.
- */
-export async function signIn(user: string, password: string): Promise<void> {
-  const params = await req<{ salt: string; iterations: number }>(
-    "/auth/params",
-    {},
-    false,
-  );
-  if (!params.salt) {
-    throw new RegistryApiError(500, "Registry API has no proof salt configured");
-  }
+export type AccountRole = "dev" | "lead" | "client" | "operator";
 
-  const baseKey = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
+/** A dashboard account as the Worker shows it (never a salt, proof or invite code). */
+export type Account = {
+  id: string;
+  login: string;
+  role: AccountRole;
+  name: string;
+  company?: string | null;
+  operatorId?: string | null;
+  projects?: string[];
+  disabled?: boolean;
+  hasPassword?: boolean;
+  invitePending?: boolean;
+  inviteExp?: string | null;
+  provenance?: { createdAt?: string; createdBy?: string; updatedAt?: string; updatedBy?: string } | null;
+};
+
+async function deriveProof(password: string, saltHex: string, iterations: number): Promise<string> {
+  const baseKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      hash: "SHA-256",
-      salt: hexToBytes(params.salt) as BufferSource,
-      iterations: params.iterations,
-    },
+    { name: "PBKDF2", hash: "SHA-256", salt: hexToBytes(saltHex) as BufferSource, iterations },
     baseKey,
     256,
   );
+  return hex(bits);
+}
 
-  const { token: t } = await req<{ token: string }>(
-    "/auth",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ user, proof: hex(bits) }),
-    },
-    false,
-  );
+function keepToken(t: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, t);
   } catch {
     /* private browsing — the session just will not persist across reloads */
   }
+}
+
+/**
+ * Exchange a login (email, or an operator's OP-### code) and password for a
+ * session token. The browser runs the expensive KDF with the account's own
+ * salt and sends only the proof; the Worker checks one SHA-256 of it.
+ */
+export async function signIn(login: string, password: string): Promise<{ account: Account | null; token: string }> {
+  const params = await req<{ salt: string; iterations: number }>(
+    `/auth/params?login=${encodeURIComponent(login.trim())}`,
+    {},
+    false,
+  );
+  if (!params.salt) throw new RegistryApiError(500, "Sign-in is not configured");
+  const proof = await deriveProof(password, params.salt, params.iterations);
+  const res = await req<{ token: string; account?: Account }>(
+    "/auth",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ login: login.trim(), proof }) },
+    false,
+  );
+  keepToken(res.token);
+  return { account: res.account ?? null, token: res.token };
+}
+
+/** Set a password from a one-time setup link; signs the person in. */
+export async function setupPassword(login: string, code: string, password: string): Promise<{ account: Account; token: string }> {
+  const params = await req<{ salt: string; iterations: number }>(
+    `/auth/params?login=${encodeURIComponent(login.trim())}&setup=1`,
+    {},
+    false,
+  );
+  const proof = await deriveProof(password, params.salt, params.iterations);
+  const res = await req<{ token: string; account: Account }>(
+    "/auth/setup",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ login: login.trim(), code, proof }) },
+    false,
+  );
+  keepToken(res.token);
+  return res;
+}
+
+/** The signed-in account, fresh from the store (role changes and disabling apply at once). */
+export function fetchMe(): Promise<Account> {
+  return req<Account>("/me");
+}
+
+export function listAccounts(): Promise<{ accounts: Account[] }> {
+  return req("/accounts");
+}
+
+export function saveAccount(a: Partial<Account> & { id: string }): Promise<{ ok: true; record: Account; created: boolean }> {
+  return req(`/accounts/${encodeURIComponent(a.id)}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(a),
+  });
+}
+
+/** A one-time setup code (72 h). Returned once; the Worker keeps only its hash. */
+export function inviteAccount(id: string): Promise<{ ok: true; login: string; exp: string; code: string }> {
+  return req(`/accounts/${encodeURIComponent(id)}/invite`, { method: "POST" });
+}
+
+/** The link a person opens to set their password. */
+export function setupLink(login: string, code: string): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}#/setup?login=${encodeURIComponent(login)}&code=${encodeURIComponent(code)}`;
 }
 
 /** The live registry, straight from the store rather than a build snapshot. */

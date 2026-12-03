@@ -747,14 +747,14 @@ function SignInForm({
     <form onSubmit={submit} className="px-5 py-4">
       <label className="block">
         <span className="mb-1 flex items-center gap-1.5 text-[0.72rem] font-semibold uppercase tracking-wider text-text-muted">
-          <Mail size={11} /> Email
+          <Mail size={11} /> Email or operator code
         </span>
         <input
-          type="email"
+          type="text"
           autoFocus
           autoComplete="username"
           className="input-base"
-          placeholder="you@aithoth.com"
+          placeholder="you@aithoth.com or OP-012"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
         />
