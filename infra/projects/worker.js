@@ -81,7 +81,7 @@ function hex(bytes) {
 }
 
 async function sha256Hex(data) {
-  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(data)));
+  return hex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? encoder.encode(data) : data));
 }
 
 async function hmac(key, str) {
@@ -223,12 +223,47 @@ export async function verify(token, secret, nowMs = Date.now()) {
   }
 }
 
-function projects(env) {
-  try {
-    return env.PROJECTS ? JSON.parse(env.PROJECTS) : DEFAULT_PROJECTS;
-  } catch {
-    return DEFAULT_PROJECTS;
+// Projects are created in Data operations and live in the registry
+// (`projects[]` in _registry/registry.json, read with the read key). The list
+// is cached for a minute; until a read succeeds, or if the registry cannot be
+// read, the built-in list (or PROJECTS) stands in, so nothing goes dark.
+const REGISTRY_TTL_MS = 60 * 1000;
+let registryCache = { at: 0, projects: null };
+
+export function projectsFromRegistry(list) {
+  const out = {};
+  for (const p of list || []) {
+    if (p && ID_RE.test(p.id || "") && p.state !== "draft") out[p.id] = p;
   }
+  return out;
+}
+
+async function refreshProjects(env, nowMs = Date.now()) {
+  if (!env.RAW_BUCKET || nowMs - registryCache.at < REGISTRY_TTL_MS) return;
+  registryCache.at = nowMs;
+  try {
+    const res = await s3Fetch({ ...creds(env), bucket: env.RAW_BUCKET }, { key: env.REGISTRY_KEY || "_registry/registry.json" });
+    const doc = JSON.parse(await res.text());
+    registryCache.projects = projectsFromRegistry(doc.projects);
+  } catch {
+    /* keep the last good list */
+  }
+}
+
+/** The registry record of a project, when there is one. */
+function projectRecord(id) {
+  return registryCache.projects?.[id] || null;
+}
+
+function projects(env) {
+  let base;
+  try {
+    base = env.PROJECTS ? JSON.parse(env.PROJECTS) : DEFAULT_PROJECTS;
+  } catch {
+    base = DEFAULT_PROJECTS;
+  }
+  const fromRegistry = Object.fromEntries(Object.entries(registryCache.projects || {}).map(([id, p]) => [id, p.name]));
+  return { ...base, ...fromRegistry };
 }
 
 function sameAccess(env) {
@@ -352,6 +387,46 @@ async function listKeys(c, prefix) {
     token = xmlUnescape(next[1]);
   }
   throw new Error(`too many objects under ${prefix}/`);
+}
+
+/** Safe document file name, or null. */
+export function docName(name) {
+  const n = String(name || "").trim().replace(/\s+/g, "_");
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(n) && !n.includes("..") ? n : null;
+}
+
+/** One listing page set under a prefix: objects (key, size, modified, class) and, with a delimiter, sub-folders. */
+async function listObjects(c, prefix, delimiter, maxPages = 5) {
+  const objects = [];
+  const prefixes = [];
+  let token = "";
+  for (let page = 0; page < maxPages; page++) {
+    const query = { "list-type": "2", prefix, ...(delimiter ? { delimiter } : {}), ...(token ? { "continuation-token": token } : {}) };
+    const xml = await (await s3Fetch(c, { query })).text();
+    for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+      const b = m[1];
+      const g = (t) => xmlUnescape((new RegExp(`<${t}>([^<]*)</${t}>`).exec(b) || [])[1] || "");
+      objects.push({ key: g("Key"), size: Number(g("Size")) || 0, modified: g("LastModified"), storageClass: g("StorageClass") || "STANDARD" });
+    }
+    for (const m of xml.matchAll(/<CommonPrefixes><Prefix>([^<]*)<\/Prefix><\/CommonPrefixes>/g)) prefixes.push(xmlUnescape(m[1]));
+    const next = /<NextContinuationToken>([^<]*)<\/NextContinuationToken>/.exec(xml);
+    if (!/<IsTruncated>true<\/IsTruncated>/.test(xml) || !next) return { objects, prefixes, complete: true };
+    token = xmlUnescape(next[1]);
+  }
+  return { objects, prefixes, complete: false };
+}
+
+/** Bytes and object counts by storage class under a prefix (up to 20 000 objects). */
+async function sizeUnder(c, prefix) {
+  const { objects, complete } = await listObjects(c, prefix, null, 20);
+  const byClass = {};
+  for (const o of objects) {
+    const k = o.storageClass;
+    byClass[k] = byClass[k] || { bytes: 0, objects: 0 };
+    byClass[k].bytes += o.size;
+    byClass[k].objects += 1;
+  }
+  return { prefix, objects: objects.length, bytes: objects.reduce((a, o) => a + o.size, 0), byClass, complete };
 }
 
 /** DeleteObjects without version ids: on these versioned buckets that leaves delete markers (90 days to undo). */
@@ -513,7 +588,7 @@ export default {
   async fetch(request, env) {
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
-      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
       "Access-Control-Allow-Headers": "authorization,content-type",
       "Access-Control-Max-Age": "86400",
     };
@@ -578,6 +653,7 @@ export default {
         return new Response(null, { status: 302, headers: { ...cors, location: signed, "cache-control": "private, max-age=600" } });
       }
 
+      await refreshProjects(env);
       const who = await caller(request, env);
       if (!who) return json({ error: "unauthorized" }, 401);
 
@@ -601,7 +677,59 @@ export default {
         const exp = Math.floor(Date.now() / 1000) + GRANT_TTL_S;
         const grant = await mint({ kind: "grant", p: id, sub: who.who, exp }, env.CLIENT_TOKEN_SECRET);
         const tasks = who.admin ? await readTasks(env, id) : undefined;
-        return json({ project: id, index, grant, grantExp: exp, admin: who.admin, tasks });
+        // The project's contract (rules) is shown to whoever may open it; the
+        // rest of the record only to the team.
+        const rec = projectRecord(id);
+        const meta = rec ? (who.admin ? rec : { id: rec.id, name: rec.name, rules: rec.rules || {} }) : null;
+        return json({ project: id, index, grant, grantExp: exp, admin: who.admin, tasks, meta });
+      }
+
+      // Documents and artifacts (the team): what is in the project's folder.
+      const files = /^\/projects\/([a-z0-9-]+)\/files$/.exec(path);
+      if (files && request.method === "GET") {
+        if (!who.admin) return json({ error: "the team only" }, 403);
+        if (!who.projects.includes(files[1])) return json({ error: "unknown project" }, 404);
+        const id = files[1];
+        const c = deleteCreds(env, env.PROJECTS_BUCKET);
+        const [top, docs] = await Promise.all([listObjects(c, `projects/${id}/`, "/"), listObjects(c, `projects/${id}/docs/`)]);
+        const exp = Math.floor(Date.now() / 1000) + GRANT_TTL_S;
+        const grant = await mint({ kind: "grant", p: id, sub: who.who, exp }, env.CLIENT_TOKEN_SECRET);
+        return json({ project: id, grant, artifacts: top.objects, folders: top.prefixes, docs: docs.objects });
+      }
+
+      // Upload a document through the Worker (no bucket CORS needed): PUT the
+      // file body to /projects/<id>/docs/<name>. Up to 25 MB.
+      const up = /^\/projects\/([a-z0-9-]+)\/docs\/([^/]+)$/.exec(path);
+      if (up && request.method === "PUT") {
+        if (!who.admin) return json({ error: "the team only" }, 403);
+        if (!who.projects.includes(up[1])) return json({ error: "unknown project" }, 404);
+        const safe = docName(decodeURIComponent(up[2]));
+        if (!safe) return json({ error: "a file name of letters, digits, dot, dash or underscore (max 120)" }, 400);
+        const body = await request.arrayBuffer();
+        if (body.byteLength > 25 << 20) return json({ error: "documents up to 25 MB" }, 413);
+        const ct = request.headers.get("content-type") || "";
+        const type = /^[\w.+-]+\/[\w.+-]+$/.test(ct) ? ct : "application/octet-stream";
+        const key = `projects/${up[1]}/docs/${safe}`;
+        await s3Fetch(deleteCreds(env, env.PROJECTS_BUCKET), {
+          method: "PUT",
+          key,
+          body: new Uint8Array(body),
+          headers: { "content-type": type, "x-amz-meta-uploaded-by": who.who.replace(/[^\w.@-]/g, "") },
+        });
+        return json({ ok: true, key, size: body.byteLength });
+      }
+
+      // Storage used, by folder and storage class (the team; capped listing).
+      const st = /^\/projects\/([a-z0-9-]+)\/storage$/.exec(path);
+      if (st && request.method === "GET") {
+        if (!who.admin) return json({ error: "the team only" }, 403);
+        if (!who.projects.includes(st[1])) return json({ error: "unknown project" }, 404);
+        const id = st[1];
+        const [proc, raw] = await Promise.all([
+          sizeUnder(deleteCreds(env, env.PROJECTS_BUCKET), `projects/${id}/`),
+          env.RAW_BUCKET ? sizeUnder(deleteCreds(env, env.RAW_BUCKET), `p/${id}/`) : null,
+        ]);
+        return json({ project: id, processed: proc, raw });
       }
 
       const del = /^\/projects\/([a-z0-9-]+)\/delete$/.exec(path);

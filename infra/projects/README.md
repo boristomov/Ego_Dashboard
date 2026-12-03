@@ -152,3 +152,20 @@ published example. With `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 `LIVE_DELETE=1` with `RAW_BUCKET` (and optionally `DELETE_AWS_*`) runs a real
 delete of a throwaway take, `TEST/20200101_000000` in project `selftest`, that
 it writes first.
+
+## Projects from the registry, documents, storage (Dec 2026)
+
+- The project list comes from the registry (`projects[]` in
+  `s3://$RAW_BUCKET/_registry/registry.json`, read with the read key, cached
+  60 s); the built-in list (or `PROJECTS`) stands in until a read succeeds.
+  Draft projects are not listed. `GET /projects/<id>` also returns `meta`: the
+  registry record for the team, `{id, name, rules}` for a client.
+- `GET /projects/<id>/files` (team): top-level artifacts, folders and
+  `docs/`, with a grant for `/file` downloads.
+- `PUT /projects/<id>/docs/<name>` (team): upload a document (<= 25 MB) through
+  the Worker to `projects/<id>/docs/<name>` (editing key; no bucket CORS).
+- `GET /projects/<id>/storage` (team): bytes by storage class under
+  `projects/<id>/` and raw `p/<id>/` (first 20 000 objects each).
+- IAM: `iam-policy.json` adds GetObject on raw `_registry/registry.json` and
+  `p/*`; `iam-delete-policy.json` adds PutObject on `projects/*/docs/*` and
+  `projects/_ops/*`.

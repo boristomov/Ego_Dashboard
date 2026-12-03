@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, clientProjects, deleteTargets, fileKey, mint, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, clientProjects, deleteTargets, docName, fileKey, mint, projectsFromRegistry, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -125,6 +125,20 @@ const req = (path, init = {}, token) =>
   check(deleteTargets("wirestock", { ...clip, prefix: "projects/wirestock/index.json" }) === null, "never the index");
   check(deleteTargets("wirestock", { ...clip, prefix: "projects/wirestock/clips/../../samples" }) === null, "no .. in the project folder");
   check(deleteTargets("wirestock", { ...clip, session: "x" }) === null, "session id is checked");
+}
+
+// ---- registry projects and documents ----
+{
+  const p = projectsFromRegistry([
+    { id: "acme", name: "Acme", state: "active" },
+    { id: "draft-one", name: "Draft", state: "draft" },
+    { id: "Bad_Id", name: "Bad", state: "active" },
+    { id: "old", name: "Old", state: "closed" },
+  ]);
+  check(Object.keys(p).join() === "acme,old", "registry projects: drafts and bad ids left out, closed kept");
+  check(docName("Contract v2.pdf") === "Contract_v2.pdf", "spaces become underscores");
+  check(docName("../x") === null && docName(".hidden") === null && docName("a/b") === null, "no paths, no dot files");
+  check(docName("x".repeat(121)) === null, "name length capped");
 }
 
 // ---- routes ----

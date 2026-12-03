@@ -25,7 +25,9 @@
       "Action": "s3:PutObject",
       "Resource": [
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/_deleted/*",
-        "arn:aws:s3:::egodata-processed-prod-854929212137-us-west-2-an/projects/*/index.json"
+        "arn:aws:s3:::egodata-processed-prod-854929212137-us-west-2-an/projects/*/index.json",
+        "arn:aws:s3:::egodata-processed-prod-854929212137-us-west-2-an/projects/*/docs/*",
+        "arn:aws:s3:::egodata-processed-prod-854929212137-us-west-2-an/projects/_ops/*"
       ]
     },
     {

@@ -6,6 +6,15 @@
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": "arn:aws:s3:::egodata-processed-prod-854929212137-us-west-2-an/projects/*"
+    },
+    {
+      "Sid": "ReadProjectListAndProjectTakes",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/_registry/registry.json",
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/p/*"
+      ]
     }
   ]
 }

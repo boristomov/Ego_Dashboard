@@ -46,7 +46,10 @@
 // v2 adds `assignments`. Readers tolerate v1 documents (no assignments).
 // `stations` (per-station settings, e.g. recordAudio) is optional within v2:
 // a reader that predates it ignores it, and a missing entry means defaults.
-const SCHEMA_VERSION = 2;
+// v3 adds `projects` (a project's rules, sites, tasks and storage) and lets an
+// assignment name a project (projectId) with or without a task. Rigs that
+// predate it skip an assignment whose task they cannot find.
+const SCHEMA_VERSION = 3;
 const REGISTRY_KEY_DEFAULT = "_registry/registry.json";
 // Staff login codes. A separate object from the registry, because the
 // registry is the kind of document that ends up baked into a public site, and
@@ -72,6 +75,24 @@ const KINDS = {
   environment: "environments",
   assignment: "assignments",
   station: "stations",
+  project: "projects",
+};
+
+export const PROJECT_STATES = ["draft", "active", "paused", "closed"];
+const PROJECT_ID_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const STORAGE_TIERS = ["standard", "archive-30d", "archive-90d"];
+const AUDIO_RULES = ["required", "optional", "off"];
+const NARRATION_RULES = ["live", "post", "none"];
+// Numeric rules and their sane ranges; anything left out is not checked.
+const NUMERIC_RULES = {
+  maxDropPct: [0, 100],
+  maxGapMs: [0, 60000],
+  imuMinPct: [0, 100],
+  maxFastRotationPct: [0, 100],
+  handsInFrameMinPct: [0, 100],
+  maxHandSpeed: [0, 100],
+  breakAfterMin: [1, 600],
+  calibrationMaxAgeH: [1, 24 * 365],
 };
 
 /** Editing any of these means operators would be told something new, so the
@@ -265,6 +286,7 @@ const EMPTY_REGISTRY = {
   environments: [],
   assignments: [],
   stations: [],
+  projects: [],
 };
 
 const EMPTY_ACCESS = { schemaVersion: 1, generatedAt: "", pins: {}, issued: {} };
@@ -301,6 +323,7 @@ async function readRegistry(env) {
   }
   registry.assignments = registry.assignments || [];
   registry.stations = registry.stations || [];
+  registry.projects = registry.projects || [];
   return { registry, etag };
 }
 
@@ -426,13 +449,29 @@ export function validateRecord(kind, record, registry) {
     }
   }
 
+  if (kind === "project") validateProject(record, registry);
+
   if (kind === "assignment") {
-    const task = registry.tasks.find((t) => t.id === record.taskId);
-    if (!task) throw new HttpError(400, `assignment references unknown task "${record.taskId}"`);
-    // A rig ignores assignments to tasks that are not active, so accepting
-    // one would look like it worked and lock nothing.
-    if ((record.state || "active") === "active" && task.state !== "active") {
-      throw new HttpError(400, `task "${task.name}" is ${task.state}; make it active before assigning it`);
+    const live = (record.state || "active") === "active";
+    let project = null;
+    if (record.projectId != null) {
+      project = (registry.projects || []).find((p) => p.id === record.projectId);
+      if (!project) throw new HttpError(400, `assignment references unknown project "${record.projectId}"`);
+      if (live && project.state !== "active") {
+        throw new HttpError(400, `project "${project.name}" is ${project.state}; make it active before assigning it`);
+      }
+    }
+    if (record.taskId != null || !project) {
+      const task = registry.tasks.find((t) => t.id === record.taskId);
+      if (!task) throw new HttpError(400, `assignment references unknown task "${record.taskId}"`);
+      // A rig ignores assignments to tasks that are not active, so accepting
+      // one would look like it worked and lock nothing.
+      if (live && task.state !== "active") {
+        throw new HttpError(400, `task "${task.name}" is ${task.state}; make it active before assigning it`);
+      }
+      if (project && (project.taskIds || []).length && !project.taskIds.includes(task.id)) {
+        throw new HttpError(400, `task "${task.name}" is not one of project "${project.name}"'s tasks`);
+      }
     }
     const t = record.target || {};
     if (t.kind === "station") {
@@ -462,8 +501,54 @@ export function validateRecord(kind, record, registry) {
     }
   }
 
-  if (record.state && !["draft", "active", "retired"].includes(record.state)) {
+  if (kind !== "project" && record.state && !["draft", "active", "retired"].includes(record.state)) {
     throw new HttpError(400, `invalid state "${record.state}"`);
+  }
+}
+
+/** A project: what it collects, where, under which rules, and how it is stored. */
+export function validateProject(record, registry) {
+  if (!PROJECT_ID_RE.test(String(record.id))) {
+    throw new HttpError(400, `project id "${record.id}" must be lowercase letters, digits and dashes (max 41)`);
+  }
+  requireString(record, "name", "project");
+  if (record.state && !PROJECT_STATES.includes(record.state)) {
+    throw new HttpError(400, `project state must be one of ${PROJECT_STATES.join(", ")}`);
+  }
+  for (const f of ["sites", "taskIds"]) {
+    if (record[f] != null && (!Array.isArray(record[f]) || record[f].some((x) => typeof x !== "string"))) {
+      throw new HttpError(400, `${f} must be a list of strings`);
+    }
+  }
+  for (const id of record.taskIds || []) {
+    if (!registry.tasks.some((t) => t.id === id)) throw new HttpError(400, `project references unknown task "${id}"`);
+  }
+  const r = record.rules || {};
+  if (typeof r !== "object" || Array.isArray(r)) throw new HttpError(400, "rules must be an object");
+  for (const [k, [lo, hi]] of Object.entries(NUMERIC_RULES)) {
+    if (r[k] == null) continue;
+    if (typeof r[k] !== "number" || r[k] < lo || r[k] > hi) throw new HttpError(400, `rules.${k} must be a number from ${lo} to ${hi}`);
+  }
+  for (const k of ["durationSec", "brightness"]) {
+    if (r[k] == null) continue;
+    const { min, max } = r[k];
+    if ((min != null && typeof min !== "number") || (max != null && typeof max !== "number") || (min != null && max != null && min > max)) {
+      throw new HttpError(400, `rules.${k} needs numbers with min <= max`);
+    }
+  }
+  if (r.fps != null && (!Array.isArray(r.fps) || r.fps.some((x) => typeof x !== "number"))) {
+    throw new HttpError(400, "rules.fps must be a list of frame rates");
+  }
+  if (r.audio != null && !AUDIO_RULES.includes(r.audio)) throw new HttpError(400, `rules.audio must be ${AUDIO_RULES.join("|")}`);
+  if (r.narration != null && !NARRATION_RULES.includes(r.narration)) {
+    throw new HttpError(400, `rules.narration must be ${NARRATION_RULES.join("|")}`);
+  }
+  const tier = record.storage?.tier;
+  if (tier != null && !STORAGE_TIERS.includes(tier)) throw new HttpError(400, `storage.tier must be ${STORAGE_TIERS.join("|")}`);
+  for (const d of record.docs || []) {
+    if (!d || typeof d.key !== "string" || !d.key.startsWith(`projects/${record.id}/docs/`)) {
+      throw new HttpError(400, "a project document must live under projects/<id>/docs/");
+    }
   }
 }
 
@@ -511,6 +596,15 @@ export function applyUpsert(registry, kind, record, actor, nowIso) {
     provenance,
   };
   if (kind === "assignment") merged.locked = record.locked !== false;
+  if (kind === "project") {
+    merged.org = merged.org || before?.org || "thoth";
+    merged.storage = { rawPrefix: `p/${merged.id}/`, tier: "standard", ...(before?.storage || {}), ...(record.storage || {}) };
+    merged.storage.rawPrefix = `p/${merged.id}/`;
+    // Takes stamp the version they were recorded under, so a rule change is
+    // never applied backwards to them.
+    const content = (x) => JSON.stringify([x.rules ?? null, x.taskIds ?? null, x.sites ?? null]);
+    merged.version = !before ? 1 : content(before) !== content(merged) ? (before.version || 1) + 1 : before.version || 1;
+  }
 
   if (kind === "task") {
     if (!before) {
@@ -584,8 +678,14 @@ export function findReferences(registry, kind, id) {
   }
   // Retired assignments count too: they are the record of which task a
   // station or person was on, and deleting their target orphans that.
+  if (kind === "task") {
+    for (const p of registry.projects || []) {
+      if ((p.taskIds || []).includes(id)) refs.push(`project "${p.name}"`);
+    }
+  }
   for (const a of registry.assignments || []) {
     if (kind === "task" && a.taskId === id) refs.push(`assignment ${a.id}`);
+    if (kind === "project" && a.projectId === id) refs.push(`assignment ${a.id}`);
     if (kind === "operator" && a.target?.kind === "operator" && a.target.operatorId === id) {
       refs.push(`assignment ${a.id}`);
     }
@@ -616,7 +716,7 @@ export function applyDelete(registry, kind, id, actor, nowIso, hard) {
   } else {
     next[KINDS[kind]][idx] = {
       ...list[idx],
-      state: "retired",
+      state: kind === "project" ? "closed" : "retired",
       provenance: { ...list[idx].provenance, updatedAt: nowIso, updatedBy: actor },
     };
   }
@@ -1386,7 +1486,7 @@ export default {
         return json({ ok: true, key, flag }, 200, cors);
       }
 
-      const m = /^\/registry\/(task|operator|asset|environment|assignment|station)\/(.+)$/.exec(path);
+      const m = /^\/registry\/(task|operator|asset|environment|assignment|station|project)\/(.+)$/.exec(path);
       if (m && (request.method === "PUT" || request.method === "DELETE")) {
         const [, kind, id] = m;
 

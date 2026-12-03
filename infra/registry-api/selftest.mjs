@@ -493,7 +493,7 @@ check("a v1 document without assignments still takes an assignment", () => {
   delete r.assignments;
   r.assignments = r.assignments || [];
   const { registry } = applyUpsert(r, "assignment", assign(), "b", T0);
-  eq(registry.schemaVersion, 2, "schema bumped on write");
+  eq(registry.schemaVersion, 3, "schema bumped on write");
 });
 
 // ---------------------------------------------------------------------------
@@ -600,6 +600,41 @@ check("accounts: logins, roles and who may manage whom", () => {
   rejects(() => validateAccount({ id: "x", login: "x@y.co", role: "admin", name: "X" }, doc, reg), 400, "role");
   const c = applyAccountUpsert(doc, { id: "ws", login: "WS@client.co", role: "client", name: "WS", projects: ["wirestock"] }, "pedro", T1);
   eq([c.record.login, c.record.projects, c.record.operatorId], ["ws@client.co", ["wirestock"], null], "client keeps projects, no operator");
+});
+
+check("projects: rules, versions, assignments by project", () => {
+  let reg = applyUpsert(base(), "task", task(), "boris", T0).registry;
+  const proj = { id: "acme-kitchens", name: "Acme kitchens", state: "active", taskIds: ["task-tea"], sites: ["Malaysia"],
+    rules: { durationSec: { min: 60, max: 1200 }, fps: [60], maxDropPct: 0.5, audio: "off", narration: "post" } };
+  let r = applyUpsert(reg, "project", proj, "pedro", T0);
+  eq([r.record.version, r.record.org, r.record.storage], [1, "thoth", { rawPrefix: "p/acme-kitchens/", tier: "standard" }], "defaults");
+  reg = r.registry;
+  r = applyUpsert(reg, "project", { ...proj, name: "Acme kitchens (MY)" }, "pedro", T1);
+  eq(r.record.version, 1, "a rename keeps the version");
+  r = applyUpsert(r.registry, "project", { ...proj, rules: { ...proj.rules, maxDropPct: 1 } }, "pedro", T1);
+  eq(r.record.version, 2, "a rule change bumps the version");
+  reg = r.registry;
+  rejects(() => applyUpsert(reg, "project", { ...proj, id: "Bad_Id" }, "x", T0), 400, "lowercase");
+  rejects(() => applyUpsert(reg, "project", { ...proj, state: "retired" }, "x", T0), 400, "project state");
+  rejects(() => applyUpsert(reg, "project", { ...proj, taskIds: ["nope"] }, "x", T0), 400, "unknown task");
+  rejects(() => applyUpsert(reg, "project", { ...proj, rules: { maxDropPct: 300 } }, "x", T0), 400, "maxDropPct");
+  rejects(() => applyUpsert(reg, "project", { ...proj, rules: { audio: "loud" } }, "x", T0), 400, "rules.audio");
+  rejects(() => applyUpsert(reg, "project", { ...proj, rules: { durationSec: { min: 9, max: 1 } } }, "x", T0), 400, "min <= max");
+  rejects(() => applyUpsert(reg, "project", { ...proj, docs: [{ key: "projects/other/docs/a.pdf" }] }, "x", T0), 400, "docs");
+  // A station locked to a project, task left to the operator.
+  const a = applyUpsert(reg, "assignment", { id: "as-1", projectId: "acme-kitchens", target: { kind: "station", station: "4" } }, "jay", T1);
+  eq([a.record.locked, a.record.taskId, a.record.state], [true, undefined, "active"], "project-only assignment");
+  // With a task, it must be one of the project's.
+  applyUpsert(reg, "assignment", { id: "as-2", projectId: "acme-kitchens", taskId: "task-tea", target: { kind: "station", station: "4" } }, "jay", T1);
+  const reg2 = applyUpsert(reg, "task", task({ id: "task-other", slug: "other" }), "boris", T0).registry;
+  rejects(() => applyUpsert(reg2, "assignment", { id: "as-3", projectId: "acme-kitchens", taskId: "task-other", target: { kind: "station", station: "4" } }, "jay", T1), 400, "not one of project");
+  rejects(() => applyUpsert(reg, "assignment", { id: "as-4", projectId: "nope", target: { kind: "station", station: "4" } }, "jay", T1), 400, "unknown project");
+  const paused = applyUpsert(reg, "project", { ...proj, state: "paused" }, "pedro", T1).registry;
+  rejects(() => applyUpsert(paused, "assignment", { id: "as-5", projectId: "acme-kitchens", target: { kind: "station", station: "4" } }, "jay", T1), 400, "make it active");
+  // Closing (soft delete) keeps it; a hard delete is refused while assignments name it.
+  eq(applyDelete(a.registry, "project", "acme-kitchens", "pedro", T1, false).projects[0].state, "closed", "soft delete closes");
+  rejects(() => applyDelete(a.registry, "project", "acme-kitchens", "pedro", T1, true), 409, "still referenced");
+  rejects(() => applyDelete(a.registry, "task", "task-tea", "pedro", T1, true), 409, "project");
 });
 
 // ---------------------------------------------------------------------------
