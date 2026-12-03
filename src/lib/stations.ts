@@ -71,6 +71,8 @@ export type StationTake = {
   audio?: AudioVerdict | null;
   /** Recorded with take audio switched off (narration added in post). */
   audioOff?: boolean;
+  /** False when the take's project does not need audio. Absent on older recorders. */
+  audioRequired?: boolean;
 };
 
 export type StationDay = {
@@ -341,7 +343,9 @@ export type StationAudio = {
   state: string;
   enabled: boolean;
   /** Who set the current value: the dashboard switch or the rig's own. Absent on older recorders. */
-  enabledSource?: "dashboard" | "rig";
+  enabledSource?: "dashboard" | "rig" | "project";
+  /** False when the station's project does not need audio. Absent on older recorders. */
+  required?: boolean;
   available: boolean;
   problem?: string;
   levelDbfs?: number | null;
@@ -562,11 +566,13 @@ export function attentionReasons(s: StationHeartbeat): string[] {
   }
   if (s.operator && s.operator.reachable === false) out.push("Operator screen unreachable");
   if (s.recorder?.error) out.push(s.recorder.error);
-  // Only while audio is wanted: a station turned off here is meant to be silent.
-  if (s.audio?.enabled && s.audio.state === "unavailable") {
-    out.push(`No take audio: ${s.audio.problem || "microphone not answering"}`);
-  } else if (s.audio?.enabled && s.audio.lastTake && !s.audio.lastTake.ok) {
-    out.push(`Last take has no audio: ${s.audio.lastTake.error || "unknown error"}`);
+  // Only while audio is wanted: a station turned off here, or on a project that
+  // does not need audio, is meant to be silent.
+  const audioWanted = !!s.audio?.enabled && s.audio.required !== false;
+  if (audioWanted && s.audio!.state === "unavailable") {
+    out.push(`No take audio: ${s.audio!.problem || "microphone not answering"}`);
+  } else if (audioWanted && s.audio!.lastTake && !s.audio!.lastTake.ok) {
+    out.push(`Last take has no audio: ${s.audio!.lastTake!.error || "unknown error"}`);
   }
   const st = s.storage;
   if (st && Number.isFinite(st.hoursLeft) && st.hoursLeft < LOW_RECORDING_HOURS) {

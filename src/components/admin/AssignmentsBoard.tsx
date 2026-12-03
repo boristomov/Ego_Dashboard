@@ -201,7 +201,7 @@ function StationCard({
       </div>
 
       <div className="text-sm text-text-muted">
-        {shift?.operatorName ? (
+        {shift?.operatorName && status !== "offline" ? (
           <>
             <span className="font-semibold text-text">{shift.operatorName}</span> logged in
           </>

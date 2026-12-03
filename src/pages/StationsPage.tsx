@@ -271,9 +271,12 @@ function StationTile({
                 {style.label}
               </span>
               {recording && <RecBadge seconds={station.recorder?.durationSec} />}
-              {station.audio?.state === "off" && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-border bg-input/60 px-2 py-0.5 text-xs text-text-muted">
-                  <MicOff size={12} /> Audio off
+              {(station.audio?.state === "off" || (station.audio?.required === false && !station.audio.enabled)) && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-200"
+                  title="Audio is switched off for this station, so takes are recorded without sound on purpose. Not a fault."
+                >
+                  <MicOff size={12} /> No audio · not required
                 </span>
               )}
             </div>
@@ -467,8 +470,12 @@ function WhoAndWhat({
   recording: boolean;
 }) {
   const shift = station.shift;
-  const person = (shift?.operatorName || station.recorder?.operator || "").trim();
-  const assignment = shift?.assignment;
+  const offline = status === "offline";
+  // An offline station has no one on it: the last heartbeat's login is history,
+  // not a person at the station. The station task (a registry setting) stays.
+  const person = offline ? "" : (shift?.operatorName || station.recorder?.operator || "").trim();
+  const assignment = offline && shift?.assignment?.source !== "station" ? undefined : shift?.assignment;
+  const lastSeen = Date.parse(station.reportedAt);
   const task = recording ? (station.recorder?.taskName || "").trim() : "";
   const sinceSec = shift?.since ? shift.since * 1000 : null;
 
@@ -484,10 +491,14 @@ function WhoAndWhat({
           <span className="truncate text-base font-semibold text-text">{person}</span>
         ) : (
           <span className="text-base italic text-text-dim">
-            {status === "offline" ? "—" : shift?.loginRequired ? "No one logged in" : "No operator set"}
+            {offline
+              ? `Offline${Number.isNaN(lastSeen) ? "" : ` · last seen ${relativeAge(lastSeen)}`}`
+              : shift?.loginRequired
+                ? "No one logged in"
+                : "No operator set"}
           </span>
         )}
-        {person && shift?.operatorCode && (
+        {person && !offline && shift?.operatorCode && (
           <span className="font-mono text-xs text-text-dim">{shift.operatorCode}</span>
         )}
         {sinceSec && status !== "offline" && (
@@ -1341,7 +1352,9 @@ function YieldBars({ days }: { days: StationDay[] }) {
 }
 
 function TakeRow({ take, narration }: { take: StationTake; narration?: NarrationMetrics }) {
-  const audioConcern = take.audio ? !take.audio.ok : false;
+  // A take recorded with audio switched off is meant to be silent: say so, never flag it.
+  const audioNotNeeded = !!take.audioOff || take.audioRequired === false;
+  const audioConcern = !audioNotNeeded && take.audio ? !take.audio.ok : false;
   const ok = take.qualityOk && !audioConcern;
   return (
     <li className="flex items-start gap-2 rounded-md border border-border/60 bg-input/40 px-2.5 py-2 text-sm">
@@ -1365,8 +1378,10 @@ function TakeRow({ take, narration }: { take: StationTake; narration?: Narration
           {take.audio?.ok && <span className="text-emerald-300/80">audio OK</span>}
         </div>
         {audioConcern && <div className="text-xs text-amber-300">Audio: {take.audio!.summary}</div>}
-        {take.audioOff ? (
-          <div className="text-xs text-text-dim">audio off (narration in post)</div>
+        {audioNotNeeded && !take.audio?.ok ? (
+          <div className="inline-flex items-center gap-1 text-xs text-sky-300">
+            <MicOff size={11} /> No audio · not required (narration in post)
+          </div>
         ) : (
           <NarrationLine narration={narration} />
         )}

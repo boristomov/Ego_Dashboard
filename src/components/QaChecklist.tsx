@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, CircleDashed } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleDashed, MicOff } from "lucide-react";
 import type { ProjectCheck } from "../lib/projectsApi";
 
 /*
@@ -73,12 +73,22 @@ export function fmtValue(v: unknown): string {
   return String(v);
 }
 
-export type QaCounts = { pass: number; fail: number; todo: number };
+export type QaCounts = { pass: number; fail: number; todo: number; noAudio: number };
+
+/**
+ * An audio check that does not apply: the take was recorded with audio switched
+ * off, or the project adds narration in post. Shown as a notice, never as a
+ * failure or a to-do.
+ */
+export function isAudioNotRequired(c: ProjectCheck): boolean {
+  return c.ok == null && (c.id.startsWith("narration") || c.id.startsWith("audio"));
+}
 
 export function qaCounts(checks: ProjectCheck[] | undefined): QaCounts {
-  const c = { pass: 0, fail: 0, todo: 0 };
+  const c = { pass: 0, fail: 0, todo: 0, noAudio: 0 };
   for (const k of checks ?? []) {
-    if (k.ok === true) c.pass++;
+    if (isAudioNotRequired(k)) c.noAudio++;
+    else if (k.ok === true) c.pass++;
     else if (k.ok === false) c.fail++;
     else c.todo++;
   }
@@ -145,6 +155,8 @@ function Row({ c }: { c: ProjectCheck }) {
         <CheckCircle2 size={13} className="mt-[1px] shrink-0 text-emerald-400" aria-label="pass" />
       ) : c.ok === false ? (
         <AlertTriangle size={13} className="mt-[1px] shrink-0 text-red-400" aria-label="fail" />
+      ) : isAudioNotRequired(c) ? (
+        <MicOff size={13} className="mt-[1px] shrink-0 text-sky-300" aria-label="not required" />
       ) : (
         <CircleDashed size={13} className="mt-[1px] shrink-0 text-text-dim" aria-label="to do" />
       )}
@@ -152,6 +164,7 @@ function Row({ c }: { c: ProjectCheck }) {
         <span className={c.ok === false ? "font-medium text-red-200" : "text-text"}>{checkLabel(c.id)}</span>
         {value && <span className="ml-1 font-mono text-text-muted">{value}</span>}
         {c.limit && <span className="ml-1 text-text-dim">({c.limit})</span>}
+        {isAudioNotRequired(c) && <span className="block text-[0.68rem] text-sky-200/80">No audio on this take: not required, so not counted as a problem.</span>}
         {c.note && (c.ok !== true || c.id === "recorder_report") && <span className="block text-[0.68rem] text-text-dim">{c.note}</span>}
       </span>
     </li>
@@ -190,6 +203,7 @@ export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) 
         <summary className="cursor-pointer select-none text-text-muted">
           Full checklist: {n.pass} pass{n.fail ? `, ${n.fail} fail` : ""}
           {n.todo ? `, ${n.todo} to do` : ""}
+          {n.noAudio ? ", no audio (not required)" : ""}
         </summary>
         <div className="mt-1 flex flex-col gap-1.5">
           {groups.map((g) => {
@@ -199,7 +213,7 @@ export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) 
                 <div className="flex items-center justify-between border-b border-border/60 pb-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-text-muted">
                   <span>{g.name}</span>
                   <span className={gc.fail ? "text-red-300" : "text-emerald-300"}>
-                    {gc.pass}/{g.list.length}
+                    {gc.noAudio === g.list.length ? "not required" : `${gc.pass}/${g.list.length - gc.noAudio}`}
                   </span>
                 </div>
                 <ul>
@@ -218,6 +232,15 @@ export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) 
 
 /** The QA chip on the thumbnail. */
 export function QaBadge({ checks }: { checks: ProjectCheck[] | undefined }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <QaBadgeInner checks={checks} />
+      <NoAudioChip checks={checks} />
+    </span>
+  );
+}
+
+function QaBadgeInner({ checks }: { checks: ProjectCheck[] | undefined }) {
   if (!checks?.length) {
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/55 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white/80 backdrop-blur">
@@ -233,6 +256,19 @@ export function QaBadge({ checks }: { checks: ProjectCheck[] | undefined }) {
   ) : (
     <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/60 bg-emerald-600/70 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white backdrop-blur">
       <CheckCircle2 size={11} /> QA pass{n.todo ? ` · ${n.todo} to do` : ""}
+    </span>
+  );
+}
+
+/** Calls attention to a take without audio where audio is not required, without calling it a fault. */
+export function NoAudioChip({ checks }: { checks: ProjectCheck[] | undefined }) {
+  if (!checks?.some(isAudioNotRequired)) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-sky-300/60 bg-sky-600/70 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white backdrop-blur"
+      title="Recorded without audio. Audio is switched off for this take or the project adds narration in post, so this is not a fault."
+    >
+      <MicOff size={11} /> No audio · not required
     </span>
   );
 }
