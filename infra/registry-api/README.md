@@ -290,3 +290,25 @@ on hard delete each produce exactly one failure.
 - **Staff codes are readable by every station key.** A 4-digit code unlocks a
   rig for a shift, not data, and the rig's keypad is rate-limited. If codes
   ever gate anything more, hash them in `access.json` instead.
+
+## Accounts and roles (Dec 2026)
+
+Dashboard sign-in moved here from the bundle. Accounts live in
+`s3://<REGISTRY_BUCKET>/_registry/accounts.json` (same IAM scope as the
+registry, `_registry/*`): `{schemaVersion:1, accounts:{<id>:{id, login, role,
+name, company, operatorId, projects, salt, iterations, proofHash, invite,
+disabled, provenance}}}`.
+
+- Roles: `dev` (everything), `lead` (everything but Client connections; may
+  invite operators), `client` (their `projects` in the data browser),
+  `operator` (their own dashboard; login is their `OP-###` code).
+- `GET /auth/params?login=` returns the account's salt (a stable decoy for an
+  unknown login); `&setup=1` returns a pending invite's salt.
+- `POST /auth {login, proof}` → token `{sub, role, name, op?, projects?, exp}`.
+  A name in the old `ADMIN_USER_*`/`ADMIN_USERS` secrets with no account still
+  signs in, as a Lead.
+- `GET /me`, `GET /accounts` (Dev: all; Lead: operators), `PUT /accounts/<id>`,
+  `POST /accounts/<id>/invite` (one-time code, 72 h, returned once, stored as a
+  hash), `POST /auth/setup {login, code, proof}`.
+- Every other route needs Dev or Lead. The projects and monitoring Workers read
+  the role from the same token (shared `SESSION_SECRET`).

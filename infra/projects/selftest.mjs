@@ -63,6 +63,18 @@ const req = (path, init = {}, token) =>
   check((await caller(asReq(forged), env))?.admin !== true, "a client-kind token is never an admin");
   const grant = await mint({ kind: "grant", p: "wirestock", sub: "x", exp: now() + 60 }, CLIENT_TOKEN_SECRET);
   check((await caller(asReq(grant), env)) === null, "a file grant is not a sign-in");
+  // Roles (registry tokens since accounts): Dev/Lead see everything, a client
+  // account its own signed projects, an operator nothing.
+  const lead = await caller(asReq(await mint({ sub: "jay", role: "lead", exp: now() + 60 }, SESSION_SECRET)), env);
+  check(lead?.admin && lead.projects.includes("wirestock"), "a Lead is an admin of every project");
+  const dev = await caller(asReq(await mint({ sub: "pedro", role: "dev", exp: now() + 60 }, SESSION_SECRET)), env);
+  check(dev?.admin, "a Dev is an admin of every project");
+  const acct = await caller(asReq(await mint({ sub: "wirestock", role: "client", projects: ["wirestock"], exp: now() + 60 }, SESSION_SECRET)), env);
+  check(acct && !acct.admin && acct.projects.join() === "wirestock,wirestock-my", "a client account sees its own projects, Wirestock MY with Wirestock");
+  const op = await caller(asReq(await mint({ sub: "op-001", role: "operator", exp: now() + 60 }, SESSION_SECRET)), env);
+  check(op === null, "an operator account opens no project");
+  const sgrant = await mint({ kind: "grant", p: "wirestock", sub: "x", exp: now() + 60 }, SESSION_SECRET);
+  check((await caller(asReq(sgrant), env)) === null, "a grant is never a sign-in, whatever secret signed it");
   const same = { ...env, CLIENT_TOKEN_SECRET: SESSION_SECRET };
   check((await caller(asReq(await mint({ sub: "buyer@client.example", kind: "project-client", exp: now() + 60 }, SESSION_SECRET)), same))?.admin !== true,
     "with the two secrets equal, client tokens are refused");
@@ -126,9 +138,9 @@ const req = (path, init = {}, token) =>
   check(unknown.status === 401, "unknown account refused the same way");
   const ok = await req("/auth", { method: "POST", body: JSON.stringify({ user: " Buyer@Client.example ", proof: proofFor("correct horse") }) });
   const body = await ok.json();
-  check(ok.status === 200 && body.projects.join() === "wirestock", "client signs in and is told its projects");
+  check(ok.status === 200 && body.projects.join() === "wirestock,wirestock-my", "client signs in and is told its projects (Wirestock MY with Wirestock)");
   const list = await (await req("/projects", {}, body.token)).json();
-  check(list.projects.length === 1 && list.projects[0].id === "wirestock", "lists only the client's projects");
+  check(list.projects.map((p) => p.id).join() === "wirestock,wirestock-my", "lists only the client's projects");
   check((await req("/projects/samples", {}, body.token)).status === 403, "a client cannot open another project");
   const cfg = { ...env, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret", AWS_REGION: "us-west-2", PROJECTS_BUCKET: "bucket" };
   const fileReq = (q) => worker.fetch(new Request(`https://p.example/file?${q}`), cfg);

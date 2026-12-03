@@ -55,6 +55,12 @@ const ACCESS_KEY_DEFAULT = "_registry/access.json";
 // Recordings an admin has flagged as possibly bad. Its own object for the same
 // reason: clients browse these recordings and must not see the flags.
 const FLAGS_KEY_DEFAULT = "_registry/flags.json";
+// Dashboard accounts (Dev, Lead, Client, Operator). Its own object, like the
+// staff codes: password proofs never ride along with the registry document.
+const ACCOUNTS_KEY_DEFAULT = "_registry/accounts.json";
+export const ROLES = ["dev", "lead", "client", "operator"];
+const INVITE_TTL_SECONDS = 72 * 3600;
+const KDF_ITERATIONS = 310000;
 const TOKEN_TTL_SECONDS = 12 * 3600;
 const MAX_CAS_ATTEMPTS = 5;
 const MAX_BODY_BYTES = 512 * 1024;
@@ -898,11 +904,17 @@ async function verifyAccessJwt(request, env) {
   return claims.email || claims.sub || "access-user";
 }
 
-async function mintToken(subject, env) {
+/**
+ * A session token: `{sub, role, name?, op?, projects?, exp}`, HMAC-signed with
+ * SESSION_SECRET. The role rides in the token so every Worker that shares the
+ * secret (projects, monitoring) can enforce it without a lookup.
+ */
+async function mintToken(subject, env, claims = {}) {
   const payload = b64url(
     encoder.encode(
       JSON.stringify({
         sub: subject,
+        ...claims,
         exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
       }),
     ),
@@ -920,7 +932,10 @@ async function verifyToken(token, env) {
   try {
     const claims = JSON.parse(new TextDecoder().decode(b64urlDecode(payload)));
     if (!claims.exp || claims.exp * 1000 < Date.now()) return null;
-    return claims.sub;
+    if (!claims.sub || claims.kind === "project-client") return null;
+    // Tokens minted before roles existed were all admins: they get Lead
+    // rights until they expire (12 h), never Dev.
+    return { sub: claims.sub, role: ROLES.includes(claims.role) ? claims.role : "lead", op: claims.op || null };
   } catch {
     return null;
   }
@@ -950,10 +965,156 @@ function adminUsers(env) {
 
 async function whoami(request, env) {
   const viaAccess = await verifyAccessJwt(request, env);
-  if (viaAccess) return viaAccess;
+  if (viaAccess) {
+    // A Cloudflare Access user is on the team; their account says how far.
+    const { doc } = await readAccounts(env).catch(() => ({ doc: { accounts: {} } }));
+    const acct = findAccount(doc, viaAccess);
+    return { sub: acct?.id || viaAccess, role: acct && !acct.disabled ? acct.role : "lead", op: acct?.operatorId || null };
+  }
   const auth = request.headers.get("authorization") || "";
   const m = /^Bearer\s+(.+)$/i.exec(auth);
   return m ? verifyToken(m[1], env) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Accounts — pure parts exported for selftest.mjs
+// ---------------------------------------------------------------------------
+//
+// accounts.json: {schemaVersion:1, accounts:{<id>:{id, login, role, name,
+// company?, operatorId?, projects?, salt, iterations, proofHash, invite?,
+// disabled?, provenance}}}. `proofHash` is sha256(PBKDF2(password, salt)):
+// the browser runs the KDF, the Worker one SHA-256 (see the note above).
+
+const EMPTY_ACCOUNTS = { schemaVersion: 1, accounts: {} };
+const LOGIN_RE = /^([^\s@]+@[^\s@]+\.[^\s@]+|OP-\d{3,})$/i;
+const ACCOUNT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export function normLogin(login) {
+  const v = String(login || "").trim();
+  return /^op-/i.test(v) ? v.toUpperCase() : v.toLowerCase();
+}
+
+export function findAccount(doc, login) {
+  const l = normLogin(login);
+  return Object.values(doc.accounts || {}).find((a) => normLogin(a.login) === l) || null;
+}
+
+/** What a caller may see of an account: never the salt, proof or invite hash. */
+export function publicAccount(a) {
+  return {
+    id: a.id,
+    login: a.login,
+    role: a.role,
+    name: a.name,
+    company: a.company || null,
+    operatorId: a.operatorId || null,
+    projects: a.projects || [],
+    disabled: !!a.disabled,
+    hasPassword: !!a.proofHash,
+    invitePending: !!(a.invite && Date.parse(a.invite.exp) > Date.now()),
+    inviteExp: a.invite?.exp || null,
+    provenance: a.provenance || null,
+  };
+}
+
+/** Dev manages every account; a Lead only operators. */
+export function canManage(actorRole, targetRole) {
+  if (actorRole === "dev") return true;
+  return actorRole === "lead" && targetRole === "operator";
+}
+
+export function validateAccount(rec, doc, registry) {
+  if (!ACCOUNT_ID_RE.test(rec.id || "")) throw new HttpError(400, "account id: lower-case letters, digits, . _ -");
+  if (!ROLES.includes(rec.role)) throw new HttpError(400, `role must be one of ${ROLES.join(", ")}`);
+  if (!LOGIN_RE.test(String(rec.login || "").trim())) throw new HttpError(400, "login must be an email address or an OP-### code");
+  requireString(rec, "name", "account");
+  const clash = findAccount(doc, rec.login);
+  if (clash && clash.id !== rec.id) throw new HttpError(409, `login ${rec.login} already belongs to ${clash.id}`);
+  if (rec.role === "operator") {
+    if (!rec.operatorId) throw new HttpError(400, "an operator account needs operatorId");
+    if (registry && !registry.operators.some((o) => o.id === rec.operatorId)) {
+      throw new HttpError(400, `no person with id "${rec.operatorId}" in the registry`);
+    }
+  }
+  if (rec.projects != null && (!Array.isArray(rec.projects) || rec.projects.some((p) => typeof p !== "string"))) {
+    throw new HttpError(400, "projects must be a list of project ids");
+  }
+}
+
+/** Merge an edit into the stored account; credentials are never taken from the body. */
+export function applyAccountUpsert(doc, body, actor, nowIso) {
+  const prev = doc.accounts[body.id];
+  const rec = {
+    ...(prev || {}),
+    id: body.id,
+    login: normLogin(body.login ?? prev?.login),
+    role: body.role ?? prev?.role,
+    name: String(body.name ?? prev?.name ?? "").trim(),
+    company: body.company ?? prev?.company ?? null,
+    operatorId: (body.role ?? prev?.role) === "operator" ? body.operatorId ?? prev?.operatorId ?? null : null,
+    projects: (body.role ?? prev?.role) === "client" ? body.projects ?? prev?.projects ?? [] : [],
+    disabled: body.disabled != null ? !!body.disabled : !!prev?.disabled,
+    provenance: {
+      createdAt: prev?.provenance?.createdAt || nowIso,
+      createdBy: prev?.provenance?.createdBy || actor,
+      updatedAt: nowIso,
+      updatedBy: actor,
+    },
+  };
+  return { doc: { ...doc, accounts: { ...doc.accounts, [rec.id]: rec } }, record: rec, created: !prev };
+}
+
+function randomHex(bytes) {
+  const b = new Uint8Array(bytes);
+  crypto.getRandomValues(b);
+  return hex(b);
+}
+
+async function readAccounts(env) {
+  const cfg = s3Config(env, env.ACCOUNTS_KEY || ACCOUNTS_KEY_DEFAULT);
+  const res = await s3Fetch({ method: "GET", ...cfg });
+  if (res.status === 404) return { doc: structuredClone(EMPTY_ACCOUNTS), etag: null };
+  if (!res.ok) throw new HttpError(502, `accounts read failed (S3 ${res.status})`);
+  try {
+    const doc = JSON.parse(await res.text());
+    doc.accounts = doc.accounts || {};
+    return { doc, etag: res.headers.get("etag") };
+  } catch {
+    throw new HttpError(500, "stored accounts are not valid JSON; restore a prior S3 version");
+  }
+}
+
+async function casAccounts(env, mutate) {
+  const key = env.ACCOUNTS_KEY || ACCOUNTS_KEY_DEFAULT;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const { doc, etag } = await readAccounts(env);
+    const { next, result } = await mutate(doc);
+    const put = await writeRegistry(env, next, etag, key);
+    if (put.ok) return result;
+    lastStatus = put.status;
+    if (put.status !== 412 && put.status !== 409) throw new HttpError(502, `store rejected accounts write (S3 ${put.status})`);
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1) + Math.random() * 40));
+  }
+  throw new HttpError(503, `accounts too contended (last S3 ${lastStatus})`);
+}
+
+/** A salt for a login with no account: stable, so probing cannot tell them apart. */
+async function decoySalt(env, login) {
+  return hex(await hmac(encoder.encode(env.SESSION_SECRET || "decoy"), `salt:${normLogin(login)}`)).slice(0, 32);
+}
+
+function tokenClaims(a) {
+  return {
+    role: a.role,
+    name: a.name,
+    ...(a.operatorId ? { op: a.operatorId } : {}),
+    ...(a.role === "client" ? { projects: a.projects || [] } : {}),
+  };
+}
+
+function requireRole(who, roles) {
+  if (!who || !roles.includes(who.role)) throw new HttpError(403, "your account cannot do this");
 }
 
 // ---------------------------------------------------------------------------
@@ -1015,11 +1176,15 @@ export default {
       // secret -- a salt never is -- and withholding them would only stop the
       // legitimate client from logging in.
       if (path === "/auth/params" && request.method === "GET") {
+        const login = url.searchParams.get("login");
+        const iterations = Number(env.ADMIN_KDF_ITERATIONS || KDF_ITERATIONS);
+        if (!login) return json({ salt: env.ADMIN_PROOF_SALT || "", iterations }, 200, cors);
+        const { doc } = await readAccounts(env);
+        const a = findAccount(doc, login);
+        const setup = url.searchParams.get("setup") === "1";
+        const salt = setup ? a?.invite?.salt : a?.salt;
         return json(
-          {
-            salt: env.ADMIN_PROOF_SALT || "",
-            iterations: Number(env.ADMIN_KDF_ITERATIONS || 310000),
-          },
+          { salt: salt || (await decoySalt(env, login)), iterations: (setup ? null : a?.iterations) || iterations },
           200,
           cors,
         );
@@ -1029,21 +1194,129 @@ export default {
         if (!env.SESSION_SECRET) {
           return json({ error: "SESSION_SECRET not configured" }, 500, cors);
         }
-        const { user, proof } = await request.json().catch(() => ({}));
-        const stored = adminUsers(env)[String(user || "")];
-        // One cheap hash: the expensive KDF already ran in the browser.
-        const ok = stored && timingSafeEqual(await sha256Hex(String(proof || "")), stored);
-        if (!ok) return json({ error: "invalid credentials" }, 401, cors);
-        return json({ token: await mintToken(String(user), env), user }, 200, cors);
+        const body = await request.json().catch(() => ({}));
+        const login = String(body.login || body.user || "");
+        const proofHash = await sha256Hex(String(body.proof || ""));
+        const { doc } = await readAccounts(env);
+        const a = findAccount(doc, login);
+        if (a && !a.disabled && a.proofHash && timingSafeEqual(proofHash, a.proofHash)) {
+          return json(
+            { token: await mintToken(a.id, env, tokenClaims(a)), user: a.id, account: publicAccount(a) },
+            200,
+            cors,
+          );
+        }
+        // The registry's original admin passwords (ADMIN_USER_* secrets), for a
+        // name with no account: Lead rights, so nobody is locked out mid-move.
+        const stored = !a && adminUsers(env)[login.toLowerCase()];
+        if (stored && timingSafeEqual(proofHash, stored)) {
+          return json({ token: await mintToken(login.toLowerCase(), env, { role: "lead" }), user: login }, 200, cors);
+        }
+        return json({ error: "invalid credentials" }, 401, cors);
       }
 
-      const actor = await whoami(request, env);
-      if (!actor) return json({ error: "unauthorized" }, 401, cors);
+      // One-time invite: the person sets their own password; nobody else ever knows it.
+      if (path === "/auth/setup" && request.method === "POST") {
+        const { login, code, proof } = await request.json().catch(() => ({}));
+        if (!login || !code || !/^[0-9a-f]{64}$/.test(String(proof || ""))) {
+          return json({ error: "login, code and proof are required" }, 400, cors);
+        }
+        const codeHash = await sha256Hex(String(code));
+        const proofHash = await sha256Hex(String(proof));
+        const account = await casAccounts(env, async (doc) => {
+          const a = findAccount(doc, login);
+          const inv = a?.invite;
+          if (!a || a.disabled || !inv || Date.parse(inv.exp) < Date.now() || !timingSafeEqual(codeHash, inv.hash)) {
+            throw new HttpError(401, "this setup link is not valid any more; ask for a new one");
+          }
+          const next = structuredClone(doc);
+          const rec = next.accounts[a.id];
+          rec.salt = inv.salt;
+          // The same count /auth/params?setup=1 gave the browser.
+          rec.iterations = Number(env.ADMIN_KDF_ITERATIONS || KDF_ITERATIONS);
+          rec.proofHash = proofHash;
+          delete rec.invite;
+          rec.provenance = { ...(rec.provenance || {}), passwordSetAt: new Date().toISOString() };
+          return { next, result: rec };
+        });
+        return json(
+          { token: await mintToken(account.id, env, tokenClaims(account)), user: account.id, account: publicAccount(account) },
+          200,
+          cors,
+        );
+      }
+
+      const who = await whoami(request, env);
+      if (!who) return json({ error: "unauthorized" }, 401, cors);
+      // Provenance records name the account, as they always have.
+      const actor = who.sub;
 
       const cfg = s3Config(env);
       if (!cfg.bucket || !cfg.accessKeyId || !cfg.secretAccessKey || !cfg.region) {
         return json({ error: "registry store not configured" }, 500, cors);
       }
+
+      // Who am I: any signed-in account. A disabled or deleted account is signed out.
+      if (path === "/me" && request.method === "GET") {
+        const { doc } = await readAccounts(env);
+        const a = doc.accounts[who.sub];
+        if (a?.disabled) return json({ error: "account disabled" }, 401, cors);
+        return json({ ...(a ? publicAccount(a) : { id: who.sub, login: who.sub, role: who.role, name: who.sub }) }, 200, cors);
+      }
+
+      if (path === "/accounts" && request.method === "GET") {
+        requireRole(who, ["dev", "lead"]);
+        const { doc } = await readAccounts(env);
+        const list = Object.values(doc.accounts)
+          .filter((a) => who.role === "dev" || a.role === "operator")
+          .map(publicAccount)
+          .sort((x, y) => x.role.localeCompare(y.role) || x.name.localeCompare(y.name));
+        return json({ accounts: list }, 200, cors);
+      }
+      const am = /^\/accounts\/([^/]+)(\/invite)?$/.exec(path);
+      if (am && (request.method === "PUT" || (am[2] && request.method === "POST"))) {
+        requireRole(who, ["dev", "lead"]);
+        const id = decodeURIComponent(am[1]);
+        if (am[2]) {
+          const code = randomHex(32);
+          const result = await casAccounts(env, async (doc) => {
+            const a = doc.accounts[id];
+            if (!a) throw new HttpError(404, `no account "${id}"`);
+            if (!canManage(who.role, a.role)) throw new HttpError(403, "your account cannot invite this person");
+            const next = structuredClone(doc);
+            const exp = new Date(Date.now() + INVITE_TTL_SECONDS * 1000).toISOString();
+            next.accounts[id].invite = { hash: await sha256Hex(code), salt: randomHex(16), exp, by: actor, at: new Date().toISOString() };
+            return { next, result: { login: a.login, exp } };
+          });
+          // The code is returned once and stored only as a hash.
+          return json({ ok: true, ...result, code }, 200, cors);
+        }
+        const raw = await request.text();
+        if (raw.length > MAX_BODY_BYTES) return json({ error: "body too large" }, 413, cors);
+        let body;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return json({ error: "body is not valid JSON" }, 400, cors);
+        }
+        body.id = id;
+        const { registry } = await readRegistry(env);
+        const result = await casAccounts(env, async (doc) => {
+          const prev = doc.accounts[id];
+          if (prev && !canManage(who.role, prev.role)) throw new HttpError(403, "your account cannot change this person");
+          if (!canManage(who.role, body.role ?? prev?.role)) throw new HttpError(403, "your account cannot give that role");
+          if (id === who.sub && (body.disabled || (body.role && body.role !== prev?.role))) {
+            throw new HttpError(409, "you cannot disable your own account or change your own role");
+          }
+          const r = applyAccountUpsert(doc, body, actor, new Date().toISOString());
+          validateAccount(r.record, doc, registry);
+          return { next: r.doc, result: r };
+        });
+        return json({ ok: true, record: publicAccount(result.record), created: result.created }, result.created ? 201 : 200, cors);
+      }
+
+      // Everything below is the team's: Devs and Leads.
+      requireRole(who, ["dev", "lead"]);
 
       if (path === "/registry" && request.method === "GET") {
         const { registry, etag } = await readRegistry(env);

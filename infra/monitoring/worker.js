@@ -298,6 +298,9 @@ export async function verifyToken(token, secret, nowMs = Date.now()) {
   try {
     const claims = JSON.parse(new TextDecoder().decode(b64urlDecode(payload)));
     if (!claims.exp || claims.exp * 1000 < nowMs) return null;
+    if (claims.kind === "project-client") return null;
+    // Monitoring is the team's: Devs and Leads. Tokens from before roles were all admins.
+    if (claims.role && claims.role !== "dev" && claims.role !== "lead") return null;
     return claims.sub || null;
   } catch {
     return null;

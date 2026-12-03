@@ -28,6 +28,12 @@ import {
   applyFavouriteClear,
   applyMarkSet,
   applyMarkClear,
+  normLogin,
+  findAccount,
+  publicAccount,
+  canManage,
+  validateAccount,
+  applyAccountUpsert,
 } from "./worker.js";
 
 let passed = 0;
@@ -573,6 +579,27 @@ check("flag keys must name a dataset and a recording", () => {
   rejects(() => validateFlagKey("prod/"), 400, "<dataset>/<recording>");
   rejects(() => validateFlagKey("prod/a\nb"), 400, "<dataset>/<recording>");
   rejects(() => applyFlagSet({}, "prod/a/b", { reason: "x".repeat(501) }, "boris", T0), 400, "reason");
+});
+
+check("accounts: logins, roles and who may manage whom", () => {
+  eq([normLogin(" Boris.Tomov@AIThoth.com "), normLogin("op-007")], ["boris.tomov@aithoth.com", "OP-007"], "normalised");
+  const reg = { operators: [{ id: "op-7", name: "Ana" }] };
+  let doc = { schemaVersion: 1, accounts: {} };
+  const r = applyAccountUpsert(doc, { id: "ana", login: "op-007", role: "operator", name: "Ana", operatorId: "op-7", proofHash: "x" }, "jay", T0);
+  validateAccount(r.record, doc, reg);
+  eq([r.created, r.record.login, r.record.proofHash, r.record.projects], [true, "OP-007", undefined, []], "created; credentials never from the body");
+  doc = r.doc;
+  eq(findAccount(doc, "OP-007")?.id, "ana", "found by login");
+  const pub = publicAccount({ ...r.record, salt: "s", proofHash: "h", invite: { hash: "i", exp: "2999-01-01T00:00:00Z" } });
+  eq([pub.salt, pub.proofHash, pub.invite, pub.hasPassword, pub.invitePending], [undefined, undefined, undefined, true, true], "no secrets shown");
+  eq([canManage("dev", "dev"), canManage("lead", "operator"), canManage("lead", "lead"), canManage("lead", "client"), canManage("operator", "operator")],
+    [true, true, false, false, false], "Dev manages all, Lead only operators");
+  rejects(() => validateAccount({ id: "bob", login: "OP-007", role: "operator", name: "Bob", operatorId: "op-7" }, doc, reg), 409, "already belongs");
+  rejects(() => validateAccount({ id: "zed", login: "OP-008", role: "operator", name: "Zed", operatorId: "op-9" }, doc, reg), 400, "no person");
+  rejects(() => validateAccount({ id: "x", login: "nobody", role: "lead", name: "X" }, doc, reg), 400, "login");
+  rejects(() => validateAccount({ id: "x", login: "x@y.co", role: "admin", name: "X" }, doc, reg), 400, "role");
+  const c = applyAccountUpsert(doc, { id: "ws", login: "WS@client.co", role: "client", name: "WS", projects: ["wirestock"] }, "pedro", T1);
+  eq([c.record.login, c.record.projects, c.record.operatorId], ["ws@client.co", ["wirestock"], null], "client keeps projects, no operator");
 });
 
 // ---------------------------------------------------------------------------

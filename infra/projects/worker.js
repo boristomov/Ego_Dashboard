@@ -263,8 +263,15 @@ export async function caller(request, env, nowMs = Date.now()) {
   const m = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
   if (!m) return null;
   const all = Object.keys(projects(env));
-  const admin = await verify(m[1], env.SESSION_SECRET, nowMs);
-  if (admin?.sub && admin.kind !== "project-client") return { who: admin.sub, admin: true, projects: all };
+  const t = await verify(m[1], env.SESSION_SECRET, nowMs);
+  if (t?.sub && !t.kind) {
+    // Registry tokens carry the account's role. Devs and Leads see every
+    // project; a client account its own (signed into the token); an operator
+    // none. Tokens minted before roles existed were all admins.
+    if (!t.role || t.role === "dev" || t.role === "lead") return { who: t.sub, admin: true, projects: all };
+    if (t.role === "client") return { who: t.sub, admin: false, projects: clientProjects(t.projects, all, sameAccess(env)) };
+    return null;
+  }
   if (env.CLIENT_TOKEN_SECRET === env.SESSION_SECRET) return null;
   const c = await verify(m[1], env.CLIENT_TOKEN_SECRET, nowMs);
   if (c?.kind !== "project-client") return null;
