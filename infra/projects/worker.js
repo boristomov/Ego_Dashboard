@@ -315,6 +315,17 @@ export async function caller(request, env, nowMs = Date.now()) {
   return { who: c.sub, admin: false, projects: clientProjects(account.projects, all, sameAccess(env)) };
 }
 
+/**
+ * A raw-bucket key the grant for `project` may open: `raw:<rel>` names
+ * p/<project>/<rel> (a take recorded for the project). Pure, for the self-test.
+ */
+export function rawKey(project, rel) {
+  if (!ID_RE.test(project || "")) return null;
+  const k = String(rel || "").replace(/^raw:/, "");
+  if (!KEY_RE.test(k) || k.split("/").some((p) => p === "." || p === "..")) return null;
+  return `p/${project}/${k}`;
+}
+
 /** A key the grant for `project` may open: inside projects/<project>/, no tricks. Pure, for the self-test. */
 export function fileKey(project, rel) {
   if (!ID_RE.test(project || "")) return null;
@@ -323,6 +334,137 @@ export function fileKey(project, rel) {
   if (k.startsWith(base)) k = k.slice(base.length);
   if (!KEY_RE.test(k) || k.split("/").some((p) => p === "." || p === "..")) return null;
   return base + k;
+}
+
+// ---------------------------------------------------------------------------
+// Take cards from the stations (take.json): new takes in minutes
+// ---------------------------------------------------------------------------
+//
+// A station writes <rawPrefix>take.json within seconds of a take stopping
+// (upload "pending") and rewrites it when the upload completes. Opening a
+// project lists the cards of its last CARD_DAYS days under p/<id>/<date>/,
+// turns new or changed ones into index entries, shows them at once, and
+// writes them into index.json in the background (If-Match, so a publisher
+// writing at the same moment wins and the next visit retries).
+
+const CARD_DAYS = 7;
+const CARD_FETCH_MAX = 25;
+const FILE_LABEL = {
+  "left.mp4": "Left eye video",
+  "right.mp4": "Right eye video",
+  "recording.svo2": "Stereo recording (SVO2)",
+  "audio.flac": "Audio",
+  "imu.csv": "IMU",
+  "frames.csv": "Frame timestamps",
+  "calibration.json": "Camera calibration",
+  "metadata.json": "Take metadata",
+  "monitor_clip.webm": "Preview clip",
+  "thumb.jpg": "Thumbnail",
+};
+
+/** A station's take card as an index entry (the ProjectClip shape). Pure, for the self-test. */
+export function cardEntry(project, card, etag, modified) {
+  const base = `p/${project}/`;
+  const rel = String(card.rawPrefix || "").startsWith(base) ? card.rawPrefix.slice(base.length).replace(/\/+$/, "") : null;
+  if (!rel || !card.takeId) return null;
+  const files = (card.files || []).filter((f) => f && f.name);
+  const has = (n) => files.some((f) => f.name === n);
+  const status = (c) => c.status || (c.ok === true ? "pass" : c.ok === false ? "fail" : "na");
+  return {
+    clip_id: card.takeId,
+    session: card.takeId,
+    station: card.station != null ? String(card.station) : null,
+    task_name: card.task?.name || "Unknown task",
+    duration_s: Number(card.durationSec) || 0,
+    start_time_utc: card.startedAt || null,
+    resolution: card.video?.resolution || "",
+    fps: card.video?.fps ?? null,
+    capture_format: card.video?.format || null,
+    checks: (card.checks || []).map((c) => {
+      const st = status(c);
+      return { id: c.id, ok: st === "pass" ? true : st === "fail" ? false : null, status: st, value: c.value, limit: c.limit ?? undefined, note: c.note };
+    }),
+    checks_passed: card.verdict ? card.verdict !== "fail" : null,
+    verdict: card.verdict || null,
+    upload: card.upload || "pending",
+    prefix: `raw:${rel}`,
+    raw_prefix: null,
+    thumb: `raw:${rel}/thumb.jpg`,
+    preview: has("monitor_clip.webm") ? `raw:${rel}/monitor_clip.webm` : null,
+    files: files.map((f) => ({ name: f.name, label: FILE_LABEL[f.name] || f.name, bytes: Number(f.size) || 0 })),
+    qa: {
+      site: card.site || null,
+      operator: card.operator?.name || null,
+      brightness: card.brightness?.mean ?? null,
+      checked_at: card.builtAt || null,
+    },
+    operator_id: card.operator?.id || null,
+    hands: card.hands || null,
+    calibration: card.calibration || null,
+    project_version: card.projectVersion ?? null,
+    source: "card",
+    card_etag: etag || null,
+    card_modified: modified || null,
+  };
+}
+
+/** Merge card entries into an index (by clip_id), keeping a relabel made in the browser. Pure, for the self-test. */
+export function mergeCards(index, entries) {
+  const list = [...(index.clips || [])];
+  const at = new Map(list.map((e, i) => [e.clip_id, i]));
+  for (const e of entries) {
+    const i = at.get(e.clip_id);
+    if (i == null) {
+      at.set(e.clip_id, list.length);
+      list.push(e);
+    } else if (list[i].source === "card" || !list[i].source) {
+      // A packaged clip of the same take (published later) wins; a card only
+      // updates a card.
+      if (list[i].source === "card") list[i] = { ...e, relabel: list[i].relabel ?? null, task_name: list[i].relabel?.task_name || e.task_name };
+    }
+  }
+  list.sort((a, b) => String(b.start_time_utc || "").localeCompare(String(a.start_time_utc || "")));
+  return { ...index, clips: list };
+}
+
+/** The take.json keys of a project's last few days, with their ETags. */
+async function recentCards(env, project) {
+  const c = { ...creds(env), bucket: env.RAW_BUCKET };
+  const days = await listObjects(c, `p/${project}/`, "/", 2);
+  const dates = days.prefixes.map((p) => p.slice(`p/${project}/`.length, -1)).filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).sort().slice(-CARD_DAYS);
+  const lists = await Promise.all(dates.map((d) => listObjects(c, `p/${project}/${d}/`, null, 3)));
+  return lists
+    .flatMap((l) => l.objects)
+    .filter((o) => o.key.endsWith("/take.json"))
+    .sort((a, b) => b.modified.localeCompare(a.modified));
+}
+
+/** New or changed cards as index entries (newest first, capped), or [] when the raw bucket is not readable. */
+async function freshCardEntries(env, project, index) {
+  if (!env.RAW_BUCKET) return [];
+  let cards;
+  try {
+    cards = await recentCards(env, project);
+  } catch {
+    return [];
+  }
+  const known = new Map((index.clips || []).filter((e) => e.source === "card").map((e) => [e.clip_id, e.card_etag]));
+  const todo = cards.filter((o) => {
+    const takeId = o.key.split("/").slice(-2, -1)[0];
+    return known.get(takeId) !== o.etag;
+  });
+  const c = { ...creds(env), bucket: env.RAW_BUCKET };
+  const out = await Promise.all(
+    todo.slice(0, CARD_FETCH_MAX).map(async (o) => {
+      try {
+        const res = await s3Fetch(c, { key: o.key });
+        return cardEntry(project, await res.json(), o.etag, o.modified);
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return out.filter(Boolean);
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +548,7 @@ async function listObjects(c, prefix, delimiter, maxPages = 5) {
     for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
       const b = m[1];
       const g = (t) => xmlUnescape((new RegExp(`<${t}>([^<]*)</${t}>`).exec(b) || [])[1] || "");
-      objects.push({ key: g("Key"), size: Number(g("Size")) || 0, modified: g("LastModified"), storageClass: g("StorageClass") || "STANDARD" });
+      objects.push({ key: g("Key"), size: Number(g("Size")) || 0, modified: g("LastModified"), etag: g("ETag").replace(/&quot;|"/g, ""), storageClass: g("StorageClass") || "STANDARD" });
     }
     for (const m of xml.matchAll(/<CommonPrefixes><Prefix>([^<]*)<\/Prefix><\/CommonPrefixes>/g)) prefixes.push(xmlUnescape(m[1]));
     const next = /<NextContinuationToken>([^<]*)<\/NextContinuationToken>/.exec(xml);
@@ -468,6 +610,8 @@ const entryId = (e) => e.clip_id || e.session;
 const INTERNAL_FIELDS = [
   "checks", "checks_passed", "sync", "quality_status", "interim", "capture_format", "raw_prefix", "task_as_recorded",
   "relabel", "qa", "preview_dropped_pct",
+  // From station take cards (cardEntry): the team's, never a client's.
+  "upload", "verdict", "hands", "calibration", "operator_id", "card_etag", "card_modified", "project_version", "source",
 ];
 
 /** projects/<id>/tasks.json, {"tasks": [{name, category, activity, environment, topic}]}: what a recording may be relabelled to. */
@@ -533,7 +677,9 @@ export function viewIndex(index, delivery, admin) {
   if (admin) {
     return { ...index, [field]: list.map((e) => ({ ...e, in_delivery: chosen ? chosen.has(entryId(e)) : true })) };
   }
-  const visible = chosen ? list.filter((e) => chosen.has(entryId(e))) : list;
+  // Without a delivery list a client sees every published entry, but never a
+  // take that arrived straight from a station: those need choosing first.
+  const visible = chosen ? list.filter((e) => chosen.has(entryId(e))) : list.filter((e) => e.source !== "card");
   return {
     ...index,
     [field]: visible.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !INTERNAL_FIELDS.includes(k)))),
@@ -585,7 +731,7 @@ async function deleteRecording(env, project, item, who) {
 // ---------------------------------------------------------------------------
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
       "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
@@ -643,13 +789,16 @@ export default {
         const project = url.searchParams.get("p") || "";
         const grant = await verify(url.searchParams.get("g"), env.CLIENT_TOKEN_SECRET);
         if (!grant || grant.kind !== "grant" || grant.p !== project) return json({ error: "link expired; reload the page" }, 403);
-        const key = fileKey(project, url.searchParams.get("k"));
+        const k = url.searchParams.get("k") || "";
+        const raw = k.startsWith("raw:");
+        if (raw && !env.RAW_BUCKET) return json({ error: "raw files are not configured" }, 500);
+        const key = raw ? rawKey(project, k) : fileKey(project, k);
         if (!key) return json({ error: "bad key" }, 400);
         const query = {};
         if (url.searchParams.get("dl") === "1") {
           query["response-content-disposition"] = `attachment; filename="${key.split("/").pop()}"`;
         }
-        const { url: signed } = await signGet({ ...creds(env), key, query, presignSeconds: FILE_URL_TTL_S });
+        const { url: signed } = await signGet({ ...creds(env), ...(raw ? { bucket: env.RAW_BUCKET } : {}), key, query, presignSeconds: FILE_URL_TTL_S });
         return new Response(null, { status: 302, headers: { ...cors, location: signed, "cache-control": "private, max-age=600" } });
       }
 
@@ -669,11 +818,28 @@ export default {
         if (!configured) return json({ error: "ego-projects is not configured" }, 500);
         const { url: u, headers } = await signGet({ ...creds(env), key: `projects/${id}/index.json` });
         const res = await fetch(u, { headers });
-        if (res.status === 404 || res.status === 403) return json({ error: "this project has nothing published yet" }, 404);
-        if (!res.ok) return json({ error: `could not read the project index (${res.status})` }, 502);
-        const text = await res.text();
+        if (!res.ok && res.status !== 404 && res.status !== 403) return json({ error: `could not read the project index (${res.status})` }, 502);
+        const text = res.ok ? await res.text() : "";
         if (text.length > MAX_INDEX_BYTES) return json({ error: "project index too large" }, 502);
-        const index = viewIndex(JSON.parse(text), await readDelivery(env, id), who.admin);
+        const indexEtag = res.ok ? res.headers.get("etag") : null;
+        let stored = text
+          ? JSON.parse(text)
+          : { schema: "ego-project-index/1", project: id, title: projects(env)[id] || id, updated_at: new Date().toISOString(), clips: [] };
+        // Takes straight from the stations: shown now, written to the index in the background.
+        const fresh = await freshCardEntries(env, id, stored);
+        if (fresh.length) {
+          stored = { ...mergeCards(stored, fresh), updated_at: new Date().toISOString() };
+          if (deletesConfigured(env) && ctx?.waitUntil) {
+            ctx.waitUntil(
+              putJson(deleteCreds(env, env.PROJECTS_BUCKET), `projects/${id}/index.json`, stored, {
+                "cache-control": "no-cache",
+                ...(indexEtag ? { "if-match": indexEtag } : { "if-none-match": "*" }),
+              }).catch(() => null),
+            );
+          }
+        }
+        if (!(stored.clips || stored.sessions || []).length) return json({ error: "this project has nothing published yet" }, 404);
+        const index = viewIndex(stored, await readDelivery(env, id), who.admin);
         const exp = Math.floor(Date.now() / 1000) + GRANT_TTL_S;
         const grant = await mint({ kind: "grant", p: id, sub: who.who, exp }, env.CLIENT_TOKEN_SECRET);
         const tasks = who.admin ? await readTasks(env, id) : undefined;

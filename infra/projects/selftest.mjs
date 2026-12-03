@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, clientProjects, deleteTargets, docName, fileKey, mint, projectsFromRegistry, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, projectsFromRegistry, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -139,6 +139,36 @@ const req = (path, init = {}, token) =>
   check(docName("Contract v2.pdf") === "Contract_v2.pdf", "spaces become underscores");
   check(docName("../x") === null && docName(".hidden") === null && docName("a/b") === null, "no paths, no dot files");
   check(docName("x".repeat(121)) === null, "name length capped");
+}
+
+// ---- station take cards ----
+{
+  const card = {
+    v: 1, takeId: "R04-20261203T101500Z", project: "zz-test", projectVersion: 2, station: "4",
+    task: { id: "t1", name: "Make tea" }, operator: { id: "op-7", code: "OP-007", name: "Ana" }, site: "Malaysia",
+    startedAt: "2026-12-03T10:15:00Z", durationSec: 75.2, video: { resolution: "1920x1080", fps: 60, format: "stereo_mp4" },
+    checks: [{ id: "clip_duration", status: "pass", value: 75.2, limit: "60-1200 s" }, { id: "dropped_frames_left", status: "fail", value: 1.2 },
+      { id: "hand_speed", status: "warn", value: 1.4 }, { id: "narration_audio_present", status: "na" }],
+    verdict: "fail", brightness: { mean: 120 }, hands: { inFramePct: 93 }, files: [], upload: "pending",
+    rawPrefix: "p/zz-test/2026-12-03/R04-20261203T101500Z/", builtAt: "2026-12-03T10:16:20Z",
+  };
+  const e = cardEntry("zz-test", card, "etag1", "2026-12-03T10:16:21Z");
+  check(e.clip_id === card.takeId && e.prefix === "raw:2026-12-03/R04-20261203T101500Z" && e.thumb.endsWith("/thumb.jpg") && e.preview === null,
+    "a pending card: raw prefix, thumbnail, no preview yet");
+  check(e.checks.map((c) => `${c.status}:${c.ok}`).join() === "pass:true,fail:false,warn:null,na:null", "check statuses map to ok true/false/null");
+  check(e.checks_passed === false && e.upload === "pending" && e.qa.operator === "Ana" && e.source === "card", "verdict, upload, operator");
+  const done = cardEntry("zz-test", { ...card, verdict: "ok", upload: "complete", files: [{ name: "left.mp4", size: 9 }, { name: "monitor_clip.webm", size: 3 }] }, "etag2");
+  check(done.preview.endsWith("monitor_clip.webm") && done.files[0].label === "Left eye video" && done.checks_passed, "a complete card plays its preview");
+  check(cardEntry("zz-test", { ...card, rawPrefix: "p/other/x/" }) === null, "a card from another project's folder is ignored");
+  const merged = mergeCards({ clips: [{ ...e, relabel: { task_name: "Pour tea" } }] }, [done]);
+  check(merged.clips.length === 1 && merged.clips[0].upload === "complete" && merged.clips[0].task_name === "Pour tea", "a newer card replaces the old one, keeping a relabel");
+  const packaged = mergeCards({ clips: [{ clip_id: card.takeId, source: "wirestock" }] }, [done]);
+  check(packaged.clips[0].source === "wirestock", "a packaged clip is never replaced by its card");
+  check(rawKey("zz-test", "raw:2026-12-03/R04-x/thumb.jpg") === "p/zz-test/2026-12-03/R04-x/thumb.jpg", "raw key inside the project");
+  check(rawKey("zz-test", "raw:../other/x") === null && rawKey("zz-test", "raw:/etc") === null, "raw keys cannot climb out");
+  const v = viewIndex({ clips: [e, { clip_id: "pub", source: "wirestock" }] }, null, false);
+  check(v.clips.length === 1 && v.clips[0].clip_id === "pub", "without a delivery list a client never sees station takes");
+  check(!("hands" in viewIndex({ clips: [done] }, [done.clip_id], false).clips[0]), "card internals hidden from clients");
 }
 
 // ---- routes ----
