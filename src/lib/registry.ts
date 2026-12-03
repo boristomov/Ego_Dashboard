@@ -43,7 +43,7 @@ export type CollectionSite = (typeof COLLECTION_SITES)[number];
 
 /** Bump together with the writer; readers tolerate older payloads.
  *  v2 added `assignments`. */
-export const REGISTRY_SCHEMA_VERSION = 2;
+export const REGISTRY_SCHEMA_VERSION = 3;
 
 /**
  * Audit trail. Every registry record carries one, because the first question
@@ -412,7 +412,10 @@ export type AssignmentTarget =
  */
 export type Assignment = {
   id: string;
-  taskId: string;
+  /** Optional when the assignment names a project: the operator picks one of its tasks. */
+  taskId?: string;
+  /** The project the station or person records for (registry v3). */
+  projectId?: string;
   target: AssignmentTarget;
   locked: boolean;
   note?: string;
@@ -444,6 +447,100 @@ export function stationSettings(reg: Registry, station: string | null | undefine
 /** Whether the station records audio: on unless explicitly turned off. */
 export function recordsAudio(reg: Registry, station: string | null | undefined): boolean {
   return stationSettings(reg, station)?.recordAudio !== false;
+}
+
+// ---------------------------------------------------------------------------
+// Projects (registry v3)
+// ---------------------------------------------------------------------------
+
+export type ProjectState = "draft" | "active" | "paused" | "closed";
+
+/**
+ * A project's contract: the rules every take is checked against. Every field
+ * is optional; a rule left out is not checked. Takes record the project
+ * version they were made under, so changing a rule never re-judges old takes.
+ */
+export type ProjectRules = {
+  durationSec?: { min?: number; max?: number };
+  resolution?: string;
+  fps?: number[];
+  maxDropPct?: number;
+  maxGapMs?: number;
+  brightness?: { min?: number; max?: number };
+  imuMinPct?: number;
+  maxFastRotationPct?: number;
+  audio?: "required" | "optional" | "off";
+  narration?: "live" | "post" | "none";
+  handsInFrameMinPct?: number;
+  maxHandSpeed?: number;
+  breakAfterMin?: number;
+  calibrationMaxAgeH?: number;
+};
+
+export type ProjectDocRef = { key: string; name: string; kind: "contract" | "sop" | "checklist" | "taxonomy" | "other"; uploadedAt?: string; by?: string };
+
+export type Project = {
+  id: string;
+  org?: string;
+  name: string;
+  client?: { name?: string; accountIds?: string[] };
+  description?: string;
+  state: ProjectState;
+  sites?: string[];
+  /** Empty: any active task. */
+  taskIds?: string[];
+  rules?: ProjectRules;
+  storage?: { rawPrefix?: string; tier?: "standard" | "archive-30d" | "archive-90d" };
+  docs?: ProjectDocRef[];
+  targetHours?: number;
+  version?: number;
+  provenance?: Provenance;
+};
+
+/** The rules of the Wirestock clip product, as a starting point for new projects. */
+export const WIRESTOCK_RULES: ProjectRules = {
+  durationSec: { min: 60, max: 1200 },
+  resolution: "HD1080",
+  fps: [30, 60],
+  maxDropPct: 0.5,
+  maxGapMs: 500,
+  brightness: { min: 40, max: 225 },
+  imuMinPct: 90,
+  maxFastRotationPct: 15,
+  audio: "optional",
+  narration: "post",
+  breakAfterMin: 15,
+};
+
+/** A project's rules in plain words, for the contract banner. */
+export function describeRules(r: ProjectRules | undefined): string[] {
+  if (!r) return [];
+  const out: string[] = [];
+  const d = r.durationSec;
+  if (d?.min != null || d?.max != null) {
+    const f = (s: number) => (s >= 60 ? `${Math.round(s / 6) / 10} min` : `${s} s`);
+    out.push(d.min != null && d.max != null ? `${f(d.min)}–${f(d.max)} long` : d.min != null ? `at least ${f(d.min)}` : `at most ${f(d.max!)}`);
+  }
+  if (r.resolution || r.fps?.length) out.push([r.resolution === "HD1080" ? "1080p" : r.resolution, r.fps?.length ? `${r.fps.join("/")} fps` : ""].filter(Boolean).join(" "));
+  if (r.maxDropPct != null) out.push(`≤ ${r.maxDropPct}% dropped frames`);
+  if (r.maxGapMs != null) out.push(`no freeze over ${r.maxGapMs / 1000} s`);
+  if (r.brightness) out.push(`brightness ${r.brightness.min ?? 0}–${r.brightness.max ?? 255}`);
+  if (r.imuMinPct != null) out.push(`IMU ≥ ${r.imuMinPct}%`);
+  if (r.maxFastRotationPct != null) out.push(`≤ ${r.maxFastRotationPct}% fast head motion`);
+  if (r.handsInFrameMinPct != null) out.push(`hands in frame ≥ ${r.handsInFrameMinPct}%`);
+  if (r.audio === "required") out.push("audio required");
+  if (r.audio === "off") out.push("no audio");
+  if (r.narration === "post") out.push("narration added in post");
+  if (r.narration === "live") out.push("live narration");
+  return out;
+}
+
+export function activeProjects(reg: Registry): Project[] {
+  return (reg.projects || []).filter((p) => p.state === "active");
+}
+
+export function projectById(reg: Registry, id: string | null | undefined): Project | null {
+  return id ? (reg.projects || []).find((p) => p.id === id) || null : null;
 }
 
 export function activeAssignments(reg: Registry): Assignment[] {
@@ -595,6 +692,8 @@ export type Registry = {
   assignments?: Assignment[];
   /** Absent until the first station setting is saved. */
   stations?: StationSettings[];
+  /** Registry v3. */
+  projects?: Project[];
   /** Set when the registry could not be read; the UI says so rather than
    * rendering an empty registry as though everything had been deleted. */
   error?: string | null;
@@ -619,6 +718,7 @@ export const EMPTY_REGISTRY: Registry = {
   environments: [],
   assignments: [],
   stations: [],
+  projects: [],
 };
 
 export function indexAssets(assets: Asset3D[]): Map<string, Asset3D> {

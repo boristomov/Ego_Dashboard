@@ -32,7 +32,7 @@ export const REGISTRY_WRITE_CONFIGURED = !!ENDPOINT;
 // restarted browser stays signed in until sign-out or the token's own expiry.
 const TOKEN_KEY = "ego_registry_token";
 
-export type RegistryKind = "task" | "operator" | "asset" | "environment" | "assignment" | "station";
+export type RegistryKind = "task" | "operator" | "asset" | "environment" | "assignment" | "station" | "project";
 
 export class RegistryApiError extends Error {
   status: number;

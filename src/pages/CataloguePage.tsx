@@ -12,7 +12,7 @@ import { formatBytes, formatHours } from "../lib/session";
 import { useSearchParams } from "react-router-dom";
 import { useAuth, userProjects } from "../context/Auth";
 import { ProjectBrowser } from "../components/ProjectBrowser";
-import { PROJECTS_CONFIGURED } from "../lib/projectsApi";
+import { PROJECTS_CONFIGURED, hasProjectsSession, listProjects } from "../lib/projectsApi";
 import { FlagsProvider, matchesFlagFilter, sessionFlagKey, useFlags } from "../context/Flags";
 
 // Cards are mounted in batches as the user scrolls instead of all at once —
@@ -21,7 +21,28 @@ import { FlagsProvider, matchesFlagFilter, sessionFlagKey, useFlags } from "../c
 // batch well before it scrolls into view so growth is imperceptible.
 const BATCH_SIZE = 24;
 
-const PROJECT_TITLES: Record<string, string> = { wirestock: "Wirestock", "wirestock-my": "Wirestock MY", samples: "Sample data" };
+// Shown until the projects Worker answers (it lists the projects created in
+// Data operations, and the built-in ones).
+const BUILT_IN_TITLES: Record<string, string> = { wirestock: "Wirestock", "wirestock-my": "Wirestock MY", samples: "Sample data" };
+
+function useProjectTitles(signedIn: boolean): Record<string, string> {
+  const [titles, setTitles] = useState<Record<string, string>>(BUILT_IN_TITLES);
+  useEffect(() => {
+    if (!signedIn || !PROJECTS_CONFIGURED || !hasProjectsSession()) return;
+    let live = true;
+    listProjects()
+      .then((r) => {
+        if (live && r.projects.length) setTitles(Object.fromEntries(r.projects.map((p) => [p.id, p.title || p.id])));
+      })
+      .catch(() => {
+        /* keep the built-in names */
+      });
+    return () => {
+      live = false;
+    };
+  }, [signedIn]);
+  return titles;
+}
 
 export function CataloguePage() {
   return (
@@ -35,6 +56,7 @@ function DataBrowser() {
   const { session } = useAuth();
   const [params, setParams] = useSearchParams();
   const allowed = userProjects(session);
+  const PROJECT_TITLES = useProjectTitles(!!session);
   const projects = !PROJECTS_CONFIGURED
     ? []
     : allowed === "all"

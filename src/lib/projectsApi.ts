@@ -104,6 +104,8 @@ export type ProjectDoc = {
   admin: boolean;
   /** Admins only: what a recording can be relabelled to. */
   tasks?: ProjectTask[];
+  /** The project's registry record (the team) or its name and rules (a client); null for a built-in project. */
+  meta?: (Partial<import("./registry").Project> & { id: string; name: string }) | null;
 };
 
 function clientToken(): string | null {
@@ -194,6 +196,33 @@ export function listProjects(): Promise<{ user: string; admin: boolean; projects
 
 export function fetchProject(id: string): Promise<ProjectDoc> {
   return req(`/projects/${encodeURIComponent(id)}`);
+}
+
+export type S3Object = { key: string; size: number; modified: string; storageClass: string };
+export type ProjectFiles = { project: string; grant: string; artifacts: S3Object[]; folders: string[]; docs: S3Object[] };
+export type StorageSummary = { prefix: string; objects: number; bytes: number; byClass: Record<string, { bytes: number; objects: number }>; complete: boolean };
+
+/** The project folder's artifacts and uploaded documents (the team). */
+export function fetchProjectFiles(id: string): Promise<ProjectFiles> {
+  return req(`/projects/${encodeURIComponent(id)}/files`);
+}
+
+export function fetchProjectStorage(id: string): Promise<{ project: string; processed: StorageSummary; raw: StorageSummary | null }> {
+  return req(`/projects/${encodeURIComponent(id)}/storage`);
+}
+
+export function uploadProjectDoc(id: string, file: File): Promise<{ ok: true; key: string; size: number }> {
+  const name = file.name.trim().replace(/\s+/g, "_");
+  return req(`/projects/${encodeURIComponent(id)}/docs/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "content-type": file.type || "application/octet-stream" },
+    body: file,
+  });
+}
+
+/** A download link for any file in the project folder, using a grant from fetchProjectFiles. */
+export function projectKeyUrl(id: string, grant: string, key: string, download = true): string {
+  return `${ENDPOINT}/file?p=${encodeURIComponent(id)}&k=${encodeURIComponent(key)}&g=${encodeURIComponent(grant)}${download ? "&dl=1" : ""}`;
 }
 
 export type DeleteResult = { deleted: string; session: string; raw_objects: number; project_objects: number };

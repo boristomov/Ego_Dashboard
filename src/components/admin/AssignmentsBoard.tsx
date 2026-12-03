@@ -141,7 +141,7 @@ export function AssignmentsBoard({ registry, stations, referenceMs, canEdit, onA
               >
                 <span className="font-medium text-text">{describeTarget(a.target, registry.operators)}</span>
                 <span className="text-text-muted">
-                  was on "{registry.tasks.find((t) => t.id === a.taskId)?.name ?? a.taskId}"
+                  was on "{(a.taskId && registry.tasks.find((t) => t.id === a.taskId)?.name) || a.taskId || (registry.projects || []).find((p) => p.id === a.projectId)?.name || a.projectId}"
                 </span>
                 <span className="ml-auto text-text-dim">
                   {a.provenance?.updatedAt ? relativeAge(Date.parse(a.provenance.updatedAt)) : ""}
@@ -241,7 +241,8 @@ function AssignedTask({
   empty: string;
 }) {
   if (!assignment) return <div className="text-sm text-text-dim">{empty}</div>;
-  const t = registry.tasks.find((x) => x.id === assignment.taskId);
+  const t = assignment.taskId ? registry.tasks.find((x) => x.id === assignment.taskId) : undefined;
+  const project = assignment.projectId ? (registry.projects || []).find((p) => p.id === assignment.projectId) : undefined;
   return (
     <div className="rounded-lg border border-accent/30 bg-accent/10 px-3 py-2">
       <div className="flex items-center gap-2">
@@ -250,9 +251,14 @@ function AssignedTask({
         ) : (
           <LockOpen size={15} className="flex-shrink-0 text-text-dim" aria-label="Not locked" />
         )}
-        <span className="truncate text-base font-semibold text-text">{t?.name ?? assignment.taskId}</span>
+        <span className="truncate text-base font-semibold text-text">
+          {t?.name ?? assignment.taskId ?? (project ? "Any task of the project" : "—")}
+        </span>
         {t && <span className="text-sm text-text-dim">v{t.version}</span>}
       </div>
+      {assignment.projectId && (
+        <div className="mt-0.5 text-sm text-accent-hover">Project: {project?.name ?? assignment.projectId}</div>
+      )}
       {t?.headline && <div className="mt-0.5 line-clamp-2 text-sm text-text-muted">{t.headline}</div>}
       {t && t.state !== "active" && (
         <div className="mt-1 text-sm text-amber-300">Task is {t.state}; the station ignores this.</div>

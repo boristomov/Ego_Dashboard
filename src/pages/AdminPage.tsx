@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Boxes,
+  Briefcase,
   ClipboardList,
   Layers,
   Link2,
@@ -37,6 +38,7 @@ import {
 import { AssignmentsBoard } from "../components/admin/AssignmentsBoard";
 import { StaffTab } from "../components/admin/StaffTab";
 import { AccountsTab } from "../components/admin/AccountsTab";
+import { ProjectsTab } from "../components/admin/ProjectsTab";
 import {
   RegistryAuthBar,
   useRegistryAuth,
@@ -59,9 +61,10 @@ import {
  * anything, and this bundle is static and public.
  */
 
-type Tab = "assignments" | "tasks" | "staff" | "accounts" | "assets" | "environments" | "performance";
+type Tab = "projects" | "assignments" | "tasks" | "staff" | "accounts" | "assets" | "environments" | "performance";
 
 const TABS: { id: Tab; label: string; icon: typeof ClipboardList }[] = [
+  { id: "projects", label: "Projects", icon: Briefcase },
   { id: "assignments", label: "Assignments", icon: Link2 },
   { id: "tasks", label: "Tasks", icon: ClipboardList },
   { id: "staff", label: "Staff", icon: Users },
@@ -84,7 +87,7 @@ export function AdminPage() {
   const { registry, assetsById, warnings, loading, missing, error, reload } =
     useRegistry();
   const { stations, referenceMs } = useStations();
-  const [tab, setTab] = useState<Tab>("assignments");
+  const [tab, setTab] = useState<Tab>("projects");
   const { canEdit, signedIn, setSignedIn } = useRegistryAuth();
   const [editing, setEditing] = useState<Editing>(null);
   const [saves, setSaves] = useState(0);
@@ -95,6 +98,7 @@ export function AdminPage() {
   const stationNumbers = stations.flatMap((s) => (s.rig?.id ? [s.rig.id] : []));
 
   const counts: Record<Tab, number> = {
+    projects: (registry.projects || []).filter((p) => p.state !== "closed").length,
     assignments: activeAssignments(registry).length,
     tasks: registry.tasks.length,
     staff: registry.operators.filter((o) => o.state !== "retired").length,
@@ -188,6 +192,15 @@ export function AdminPage() {
         )}
       </div>
 
+      {tab === "projects" && (
+        <ProjectsTab
+          registry={registry}
+          stations={stations}
+          referenceMs={referenceMs}
+          canEdit={canEdit}
+          onChanged={onSaved}
+        />
+      )}
       {tab === "assignments" && (
         <AssignmentsBoard
           registry={registry}
@@ -282,6 +295,7 @@ export function AdminPage() {
 }
 
 const NEW_ACTION: Record<Tab, string> = {
+  projects: "",
   assignments: "Assign a task",
   tasks: "New task",
   staff: "Add staff member",
