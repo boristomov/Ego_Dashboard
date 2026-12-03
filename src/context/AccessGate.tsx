@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom";
 import {
   createContext,
   useCallback,
@@ -154,16 +155,18 @@ export function AccessProvider({ children }: { children: ReactNode }) {
 
   // Greet unidentified public visitors as soon as the (async) session check
   // settles. Signed-in users and remembered visitors skip straight through.
+  // A setup link (#/setup) is for someone who has an account: no visitor gate.
+  const onSetup = useLocation().pathname === "/setup";
   useEffect(() => {
     if (!ready) return;
-    if (!session && !creds) {
+    if (!session && !creds && !onSetup) {
       setMode("blocking");
       setOpen(true);
     } else {
       setOpen((o) => (mode === "blocking" ? false : o));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, session, creds]);
+  }, [ready, session, creds, onSetup]);
 
   // Deliver any queued leads, and retroactively capture browsers that
   // unlocked before S3 delivery existed.
