@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, CircleDashed, MicOff } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleDashed, MicOff, MinusCircle } from "lucide-react";
 import type { ProjectCheck } from "../lib/projectsApi";
 
 /*
@@ -12,6 +12,11 @@ import type { ProjectCheck } from "../lib/projectsApi";
 
 const LABEL: Record<string, string> = {
   upload_complete: "All files uploaded",
+  task_in_project: "Task belongs to the project",
+  hands_in_frame: "Hands in frame",
+  hand_speed: "Hand speed",
+  exposure_calibration: "Exposure calibration",
+  calibration_age: "Calibration age",
   clip_duration: "Length",
   resolution: "Resolution",
   frame_rate: "Frame rate",
@@ -73,7 +78,8 @@ export function fmtValue(v: unknown): string {
   return String(v);
 }
 
-export type QaCounts = { pass: number; fail: number; todo: number; noAudio: number };
+export type QaCounts = { pass: number; fail: number; warn: number; todo: number; na: number; noAudio: number };
+
 
 /**
  * An audio check that does not apply: the take was recorded with audio switched
@@ -81,13 +87,15 @@ export type QaCounts = { pass: number; fail: number; todo: number; noAudio: numb
  * failure or a to-do.
  */
 export function isAudioNotRequired(c: ProjectCheck): boolean {
-  return c.ok == null && (c.id.startsWith("narration") || c.id.startsWith("audio"));
+  return c.ok == null && c.status !== "warn" && (c.id.startsWith("narration") || c.id.startsWith("audio"));
 }
 
 export function qaCounts(checks: ProjectCheck[] | undefined): QaCounts {
-  const c = { pass: 0, fail: 0, todo: 0, noAudio: 0 };
+  const c = { pass: 0, fail: 0, warn: 0, todo: 0, na: 0, noAudio: 0 };
   for (const k of checks ?? []) {
     if (isAudioNotRequired(k)) c.noAudio++;
+    else if (k.status === "warn") c.warn++;
+    else if (k.status === "na") c.na++;
     else if (k.ok === true) c.pass++;
     else if (k.ok === false) c.fail++;
     else c.todo++;
@@ -157,13 +165,20 @@ function Row({ c }: { c: ProjectCheck }) {
         <AlertTriangle size={13} className="mt-[1px] shrink-0 text-red-400" aria-label="fail" />
       ) : isAudioNotRequired(c) ? (
         <MicOff size={13} className="mt-[1px] shrink-0 text-sky-300" aria-label="not required" />
+      ) : c.status === "warn" ? (
+        <AlertTriangle size={13} className="mt-[1px] shrink-0 text-amber-300" aria-label="look at" />
+      ) : c.status === "na" ? (
+        <MinusCircle size={13} className="mt-[1px] shrink-0 text-text-dim" aria-label="not a project rule" />
       ) : (
         <CircleDashed size={13} className="mt-[1px] shrink-0 text-text-dim" aria-label="to do" />
       )}
       <span className="min-w-0 flex-1">
-        <span className={c.ok === false ? "font-medium text-red-200" : "text-text"}>{checkLabel(c.id)}</span>
+        <span className={c.ok === false ? "font-medium text-red-200" : c.status === "warn" ? "font-medium text-amber-200" : c.status === "na" ? "text-text-dim" : "text-text"}>
+          {checkLabel(c.id)}
+        </span>
         {value && <span className="ml-1 font-mono text-text-muted">{value}</span>}
         {c.limit && <span className="ml-1 text-text-dim">({c.limit})</span>}
+        {c.status === "na" && !isAudioNotRequired(c) && <span className="block text-[0.68rem] text-text-dim">Not one of this project's rules: shown, not judged.</span>}
         {isAudioNotRequired(c) && <span className="block text-[0.68rem] text-sky-200/80">No audio on this take: not required, so not counted as a problem.</span>}
         {c.note && (c.ok !== true || c.id === "recorder_report") && <span className="block text-[0.68rem] text-text-dim">{c.note}</span>}
       </span>
@@ -182,6 +197,7 @@ export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) 
   }
   const n = qaCounts(checks);
   const failing = checks.filter((c) => c.ok === false);
+  const warning = checks.filter((c) => c.status === "warn");
   const used = new Set<string>();
   const groups = [...GROUPS, { name: "Other", ids: () => true }]
     .map((g) => {
@@ -199,9 +215,18 @@ export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) 
           ))}
         </ul>
       )}
+      {warning.length > 0 && (
+        <ul className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1">
+          {warning.map((c) => (
+            <Row key={c.id} c={c} />
+          ))}
+        </ul>
+      )}
       <details className="rounded-md border border-border bg-input/40 px-2 py-1">
         <summary className="cursor-pointer select-none text-text-muted">
           Full checklist: {n.pass} pass{n.fail ? `, ${n.fail} fail` : ""}
+          {n.warn ? `, ${n.warn} to look at` : ""}
+          {n.na ? `, ${n.na} not project rules` : ""}
           {n.todo ? `, ${n.todo} to do` : ""}
           {n.noAudio ? ", no audio (not required)" : ""}
         </summary>
@@ -213,7 +238,11 @@ export function QaChecklist({ checks }: { checks: ProjectCheck[] | undefined }) 
                 <div className="flex items-center justify-between border-b border-border/60 pb-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-text-muted">
                   <span>{g.name}</span>
                   <span className={gc.fail ? "text-red-300" : "text-emerald-300"}>
-                    {gc.noAudio === g.list.length ? "not required" : `${gc.pass}/${g.list.length - gc.noAudio}`}
+                    {gc.noAudio === g.list.length
+                      ? "not required"
+                      : g.list.length - gc.noAudio - gc.na === 0
+                        ? "not project rules"
+                        : `${gc.pass}/${g.list.length - gc.noAudio - gc.na}`}
                   </span>
                 </div>
                 <ul>
@@ -249,6 +278,13 @@ function QaBadgeInner({ checks }: { checks: ProjectCheck[] | undefined }) {
     );
   }
   const n = qaCounts(checks);
+  if (!n.fail && n.warn) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-amber-300/60 bg-amber-600/70 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white backdrop-blur">
+        <AlertTriangle size={11} /> {n.warn} to look at
+      </span>
+    );
+  }
   return n.fail ? (
     <span className="inline-flex items-center gap-1 rounded-md border border-red-400/60 bg-red-600/70 px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wider text-white backdrop-blur">
       <AlertTriangle size={11} /> {n.fail} check{n.fail === 1 ? "" : "s"} fail

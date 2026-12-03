@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Clock,
@@ -40,6 +40,7 @@ import {
   type SampleSession,
 } from "../lib/projectsApi";
 import { formatBytes, formatDateTime, formatDuration, formatHours } from "../lib/session";
+import { describeRules } from "../lib/registry";
 import { badgeRank, fileBadge } from "../lib/projectFiles";
 import { ProjectDownloadModal } from "./ProjectDownloadModal";
 import { QaBadge, QaChecklist, QaStrip, checkLabel } from "./QaChecklist";
@@ -74,6 +75,9 @@ export type Item = {
   sample: boolean;
   relabel?: ProjectClip["relabel"];
   qa?: ProjectClip["qa"];
+  /** Station takes (take.json): still uploading, and the worst check. */
+  upload?: ProjectClip["upload"];
+  verdict?: ProjectClip["verdict"];
 };
 
 function fromClip(c: ProjectClip): Item {
@@ -100,6 +104,8 @@ function fromClip(c: ProjectClip): Item {
     sample: false,
     relabel: c.relabel,
     qa: c.qa,
+    upload: c.upload,
+    verdict: c.verdict,
   };
 }
 
@@ -227,6 +233,27 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
     setDoc(null);
     setEmpty(false);
     if (signedIn) load();
+  }, [signedIn, load]);
+
+  // New takes arrive from the stations within minutes: refresh every 30 s
+  // while the page is in front, and say how many arrived.
+  const seen = useRef<Set<string> | null>(null);
+  const [arrived, setArrived] = useState(0);
+  useEffect(() => {
+    if (!rawDoc) return;
+    const ids = [...(rawDoc.index.clips || []).map((c) => c.clip_id), ...(rawDoc.index.sessions || []).map((x) => x.session)];
+    if (seen.current) {
+      const fresh = ids.filter((id) => !seen.current!.has(id)).length;
+      if (fresh) setArrived((n) => n + fresh);
+    }
+    seen.current = new Set(ids);
+  }, [rawDoc]);
+  useEffect(() => {
+    if (!signedIn) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 30_000);
+    return () => window.clearInterval(id);
   }, [signedIn, load]);
 
   // File links ride on the grant; renew it before it lapses.
@@ -404,6 +431,28 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
               <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh
             </button>
           </div>
+        </div>
+      )}
+
+      {arrived > 0 && (
+        <button
+          type="button"
+          onClick={() => setArrived(0)}
+          className="self-start rounded-full border border-accent/50 bg-accent/15 px-3 py-1 text-sm font-semibold text-accent-hover"
+          title="Takes that arrived from the stations since you opened this page. Click to dismiss."
+        >
+          {arrived} new take{arrived === 1 ? "" : "s"} just arrived
+        </button>
+      )}
+
+      {doc && describeRules(doc.meta?.rules).length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-panel/60 px-3 py-2 text-sm">
+          <span className="mr-1 font-semibold text-text-muted">Project rules{doc.meta?.version ? ` (v${doc.meta.version})` : ""}:</span>
+          {describeRules(doc.meta?.rules).map((r) => (
+            <span key={r} className="rounded-md border border-border bg-input/60 px-2 py-0.5 text-xs text-text-muted">
+              {r}
+            </span>
+          ))}
         </div>
       )}
 
@@ -710,7 +759,13 @@ const ItemCard = memo(function ItemCard({
   return (
     <div
       className={`group flex flex-col overflow-hidden rounded-xl border-2 bg-panel transition ${
-        selected ? "border-accent/70" : "border-border hover:border-text-muted"
+        selected
+          ? "border-accent/70"
+          : doc.admin && (item.verdict === "fail" || item.checksPassed === false)
+            ? "border-red-500/45 hover:border-red-400/70"
+            : doc.admin && (item.verdict === "warn" || item.checks?.some((c) => c.status === "warn"))
+              ? "border-amber-400/40 hover:border-amber-300/70"
+              : "border-border hover:border-text-muted"
       }`}
     >
       <div
@@ -746,6 +801,14 @@ const ItemCard = memo(function ItemCard({
           ) : doc.admin ? (
             <QaBadge checks={item.checks} />
           ) : null}
+          {doc.admin && item.upload === "pending" && (
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-white/25 bg-black/60 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wider text-white/90 backdrop-blur"
+              title="Just recorded: the station is still uploading the files. The checks may change when the upload completes."
+            >
+              <Loader2 size={10} className="animate-spin" /> Uploading
+            </span>
+          )}
           {doc.admin && item.inDelivery && (
             <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/50 bg-sky-500/25 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wider text-sky-100 backdrop-blur">
               Client delivery

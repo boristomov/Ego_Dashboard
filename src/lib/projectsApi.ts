@@ -25,7 +25,15 @@ export class ProjectsApiError extends Error {
 }
 
 /** ok null: not decided yet (e.g. narration added in post); never a failure. */
-export type ProjectCheck = { id: string; ok: boolean | null; value?: unknown; limit?: string; note?: string };
+export type ProjectCheck = {
+  id: string;
+  ok: boolean | null;
+  /** From station take cards: warn is a look-at, na means the project sets no rule for it. */
+  status?: "pass" | "warn" | "fail" | "na";
+  value?: unknown;
+  limit?: string;
+  note?: string;
+};
 export type ProjectFile = { name: string; label: string; bytes: number; sha256?: string | null };
 
 /** One Wirestock clip (scripts/wirestock_publish.py, clip_entry). */
@@ -62,6 +70,15 @@ export type ProjectClip = {
   qa?: { site?: string; operator?: string; brightness?: number | null; checked_at?: string } | null;
   /** A preview-only card: the take is not packaged yet. */
   unpackaged?: boolean;
+  /** "card": straight from a station's take.json, minutes after recording (the team only). */
+  source?: string;
+  /** Station takes: "pending" while the station is still uploading the files. */
+  upload?: "pending" | "complete";
+  verdict?: "ok" | "warn" | "fail" | null;
+  hands?: { inFramePct?: number; outEvents?: number; speedP95?: number; fastPct?: number } | null;
+  calibration?: { exposureVerdict?: string | null; ageH?: number | null } | null;
+  operator_id?: string | null;
+  project_version?: number | null;
 };
 
 /** A task a recording can be relabelled to (projects/<id>/tasks.json). */
