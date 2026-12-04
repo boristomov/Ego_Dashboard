@@ -242,6 +242,15 @@ export function projectKeyUrl(id: string, grant: string, key: string, download =
   return `${ENDPOINT}/file?p=${encodeURIComponent(id)}&k=${encodeURIComponent(key)}&g=${encodeURIComponent(grant)}${download ? "&dl=1" : ""}`;
 }
 
+/** Per-take performance facts for a date range (team: everyone or ?op=; operators: themselves). */
+export function fetchStats(opts: { from?: string; to?: string; op?: string; me?: boolean } = {}): Promise<import("./performance").StatsDoc> {
+  const q = new URLSearchParams();
+  if (opts.from) q.set("from", opts.from);
+  if (opts.to) q.set("to", opts.to);
+  if (opts.op) q.set("op", opts.op);
+  return req(`/stats${opts.me ? "/me" : ""}${q.toString() ? `?${q}` : ""}`);
+}
+
 export type DeleteResult = { deleted: string; session: string; raw_objects: number; project_objects: number };
 
 /**

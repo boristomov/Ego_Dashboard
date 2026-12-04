@@ -39,6 +39,7 @@ import { AssignmentsBoard } from "../components/admin/AssignmentsBoard";
 import { StaffTab } from "../components/admin/StaffTab";
 import { AccountsTab } from "../components/admin/AccountsTab";
 import { ProjectsTab } from "../components/admin/ProjectsTab";
+import { PerformanceBoard } from "../components/admin/PerformanceBoard";
 import {
   RegistryAuthBar,
   useRegistryAuth,
@@ -245,9 +246,7 @@ export function AdminPage() {
           }
         />
       )}
-      {tab === "performance" && (
-        <PerformanceTab operators={registry.operators} />
-      )}
+      {tab === "performance" && <PerformanceBoard />}
 
       {editing?.kind === "task" && (
         <TaskEditor
