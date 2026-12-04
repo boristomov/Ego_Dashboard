@@ -162,7 +162,7 @@ function keepToken(t: string): void {
 }
 
 /**
- * Exchange a login (email, or an operator's OP-### code) and password for a
+ * Exchange a login (email, or an operator's staff ID (MY-001)) and password for a
  * session token. The browser runs the expensive KDF with the account's own
  * salt and sends only the proof; the Worker checks one SHA-256 of it.
  */

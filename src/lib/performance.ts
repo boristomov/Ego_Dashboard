@@ -41,7 +41,7 @@ export type ShiftEvent = {
   shiftId?: string;
 };
 
-export type StatsOperator = { id: string; name: string; code: string; site: string; state?: string; stationIds?: string[] };
+export type StatsOperator = { id: string; name: string; code: string; site: string; role?: "operator" | "lead"; state?: string; stationIds?: string[] };
 
 export type StatsDoc = {
   from: string;
@@ -133,6 +133,8 @@ export type PersonSummary = {
   id: string | null;
   name: string;
   code: string | null;
+  /** From Staff: a Lead who also records. */
+  role: "operator" | "lead";
   site: string | null;
   stations: string[];
   projects: string[];
@@ -229,6 +231,7 @@ export function summarise(
       id: list[0].operatorId,
       name: op?.name || list[0].operatorName || "Unknown",
       code: op?.code || list[0].operatorCode || null,
+      role: op?.role === "lead" ? "lead" : "operator",
       site: op?.site || list.find((f) => f.site)?.site || null,
       stations: [...new Set(list.map((f) => f.station).filter((s): s is string => !!s))].sort(),
       projects: [...new Set(list.map((f) => f.project).filter((s): s is string => !!s))],

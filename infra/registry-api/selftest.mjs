@@ -189,7 +189,7 @@ check("two tasks cannot share a slug", () => {
 });
 
 check("two operators cannot share a code", () => {
-  const op = { id: "op-1", name: "Amir", code: "AM", site: "Malaysia" };
+  const op = { id: "op-1", name: "Amir", code: "MY-001", site: "Malaysia" };
   const one = applyUpsert(base(), "operator", op, "boris", T0).registry;
   rejects(
     () => applyUpsert(one, "operator", { ...op, id: "op-2", name: "Ana" }, "boris", T1),
@@ -199,7 +199,7 @@ check("two operators cannot share a code", () => {
 });
 
 check("an operator can keep its own code when edited", () => {
-  const op = { id: "op-1", name: "Amir", code: "AM", site: "Malaysia" };
+  const op = { id: "op-1", name: "Amir", code: "MY-001", site: "Malaysia" };
   const one = applyUpsert(base(), "operator", op, "boris", T0).registry;
   const two = applyUpsert(one, "operator", { ...op, site: "Indonesia" }, "boris", T1);
   eq(two.record.site, "Indonesia", "site");
@@ -427,7 +427,7 @@ await checkAsync("the slash between key segments is not escaped", async () => {
 const staffed = () => {
   let r = applyUpsert(base(), "task", task(), "boris", T0).registry;
   r = applyUpsert(r, "task", task({ id: "task-fold", slug: "fold", name: "Fold", state: "draft" }), "boris", T0).registry;
-  r = applyUpsert(r, "operator", { id: "op-ana", name: "Ana", code: "OP-001", site: "Malaysia", state: "active" }, "boris", T0).registry;
+  r = applyUpsert(r, "operator", { id: "op-ana", name: "Ana", code: "MY-001", site: "Malaysia", state: "active" }, "boris", T0).registry;
   return r;
 };
 const assign = (over = {}) => ({
@@ -600,6 +600,30 @@ check("accounts: logins, roles and who may manage whom", () => {
   rejects(() => validateAccount({ id: "x", login: "x@y.co", role: "admin", name: "X" }, doc, reg), 400, "role");
   const c = applyAccountUpsert(doc, { id: "ws", login: "WS@client.co", role: "client", name: "WS", projects: ["wirestock"] }, "pedro", T1);
   eq([c.record.login, c.record.projects, c.record.operatorId], ["ws@client.co", ["wirestock"], null], "client keeps projects, no operator");
+  // A Lead who also records is linked to their staff entry; nobody else may take that link.
+  const reg2 = { operators: [{ id: "op-7", name: "Ana" }, { id: "op-my1", name: "Sunil" }] };
+  const l = applyAccountUpsert(doc, { id: "sunil", login: "Sunil@AIThoth.com", role: "lead", name: "Sunil", operatorId: "op-my1" }, "boris", T1);
+  validateAccount(l.record, doc, reg2);
+  eq(l.record.operatorId, "op-my1", "a Lead keeps the staff link");
+  eq(applyAccountUpsert(l.doc, { id: "sunil", name: "Sunil K" }, "boris", T1).record.operatorId, "op-my1", "an edit that leaves it out keeps it");
+  eq(applyAccountUpsert(l.doc, { id: "sunil", operatorId: null }, "boris", T1).record.operatorId, null, "null unlinks");
+  rejects(() => validateAccount({ id: "jay", login: "jay@aithoth.com", role: "lead", name: "Jay", operatorId: "op-my1" }, l.doc, reg2), 409, "already linked");
+  rejects(() => validateAccount({ id: "w2", login: "w2@x.co", role: "client", name: "W", operatorId: "op-7" }, doc, reg2), 400, "client");
+  eq([normLogin("my-001"), findAccount({ accounts: { a: { id: "a", login: "MY-001" } } }, " my-001")?.id], ["MY-001", "a"], "staff IDs sign in, any case");
+});
+
+check("staff IDs: <site>-<NNN>, older IDs left alone", () => {
+  const reg = base();
+  const op = (o) => ({ id: "op-s", name: "Sunil", site: "Malaysia", state: "active", ...o });
+  eq(applyUpsert(reg, "operator", op({ code: "MY-001", role: "lead" }), "b", T0).record.role, "lead", "MY-001 as a Lead");
+  rejects(() => applyUpsert(reg, "operator", op({ code: "OP-001" }), "b", T0), 400, "start with MY-");
+  rejects(() => applyUpsert(reg, "operator", op({ code: "AMIR" }), "b", T0), 400, "site abbreviation");
+  rejects(() => applyUpsert(reg, "operator", op({ code: "ID-001" }), "b", T0), 400, "start with MY-");
+  rejects(() => applyUpsert(reg, "operator", op({ code: "MY-1" }), "b", T0), 400, "three digits");
+  rejects(() => applyUpsert(reg, "operator", op({ code: "MY-002", role: "boss" }), "b", T0), 400, "role");
+  const old = { ...reg, operators: [{ id: "op-b", name: "Boris", code: "DEV-01", site: "US San Mateo", state: "active", provenance: {} }] };
+  eq(applyUpsert(old, "operator", { ...old.operators[0], name: "Boris T" }, "b", T0).record.code, "DEV-01", "an older ID survives an edit");
+  rejects(() => applyUpsert(old, "operator", { ...old.operators[0], code: "DEV-002" }, "b", T0), 400, "start with US-");
 });
 
 check("projects: rules, versions, assignments by project", () => {

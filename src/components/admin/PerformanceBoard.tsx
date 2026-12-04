@@ -66,7 +66,7 @@ export function PerformanceBoard() {
           <div>
             <div className="text-xl font-semibold text-text">{person.name}</div>
             <div className="text-sm text-text-muted">
-              {[person.code, "Operator", person.site, person.stations.length ? `station ${person.stations.join(", ")}` : null].filter(Boolean).join(" · ")}
+              {[person.code, person.role === "lead" ? "Lead" : "Operator", person.site, person.stations.length ? `station ${person.stations.join(", ")}` : null].filter(Boolean).join(" · ")}
             </div>
           </div>
           <span className="ml-auto text-sm text-text-dim">Last {days} days</span>
@@ -174,7 +174,14 @@ function PersonCard({ p, onOpen }: { p: PersonSummary; onOpen: () => void }) {
           {initials(p.name)}
         </span>
         <div className="min-w-0">
-          <div className="truncate text-base font-semibold text-text">{p.name}</div>
+          <div className="flex items-center gap-2 truncate text-base font-semibold text-text">
+            {p.name}
+            {p.role === "lead" && (
+              <span className="rounded border border-accent/50 bg-accent/15 px-1.5 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wider text-accent-hover">
+                Lead
+              </span>
+            )}
+          </div>
           <div className="truncate text-sm text-text-muted">
             {[p.code, p.site, p.stations.length ? `station ${p.stations.join(", ")}` : null].filter(Boolean).join(" · ")}
           </div>

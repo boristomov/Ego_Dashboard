@@ -86,7 +86,7 @@ export function SignInModal({ onClose }: { onClose: () => void }) {
               autoFocus
               autoComplete="username"
               className="input-base"
-              placeholder="you@aithoth.com or OP-012"
+              placeholder="you@aithoth.com or MY-001"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />

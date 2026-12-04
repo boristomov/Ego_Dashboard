@@ -379,6 +379,19 @@ function requireString(rec, field, where) {
   return v;
 }
 
+// Staff IDs: mirrors SITE_CODES in src/lib/registry.ts.
+export const SITE_CODES = { Malaysia: "MY", Indonesia: "ID", "US San Mateo": "US", Beijing: "BEI", Philippines: "PH" };
+export const STAFF_CODE_RE = /^([A-Z]{2,4})-(\d{3,})$/;
+const STAFF_ROLES = ["operator", "lead"];
+
+export function staffCodeProblem(code, site) {
+  const m = STAFF_CODE_RE.exec(code);
+  const want = SITE_CODES[site] || null;
+  if (!m) return `staff ID must be the site abbreviation, a dash and three digits, e.g. ${want || "MY"}-001`;
+  if (want && m[1] !== want) return `${site} staff IDs start with ${want}-`;
+  return null;
+}
+
 /**
  * Reject a record that would make the registry self-inconsistent.
  *
@@ -433,7 +446,17 @@ export function validateRecord(kind, record, registry) {
     if (others.some((o) => o.code === code)) {
       throw new HttpError(409, `operator code "${code}" is already used`);
     }
-    requireString(record, "site", "operator");
+    const site = requireString(record, "site", "operator");
+    // New and changed IDs are <site abbreviation>-<NNN> (MY-001). IDs made
+    // before the rule (DEV-01, …) stay valid while they are left as they are.
+    const before = (registry.operators || []).find((o) => o.id === record.id);
+    if (!before || before.code !== code) {
+      const problem = staffCodeProblem(code, site);
+      if (problem) throw new HttpError(400, problem);
+    }
+    if (record.role != null && !STAFF_ROLES.includes(record.role)) {
+      throw new HttpError(400, `role must be one of ${STAFF_ROLES.join(", ")}`);
+    }
   }
 
   if (kind === "asset") {
@@ -1086,12 +1109,13 @@ async function whoami(request, env) {
 // the browser runs the KDF, the Worker one SHA-256 (see the note above).
 
 const EMPTY_ACCOUNTS = { schemaVersion: 1, accounts: {} };
-const LOGIN_RE = /^([^\s@]+@[^\s@]+\.[^\s@]+|OP-\d{3,})$/i;
+// An email, or a staff ID (MY-001; older OP-012 / DEV-01 style too).
+const LOGIN_RE = /^([^\s@]+@[^\s@]+\.[^\s@]+|[A-Z]{2,4}-\d{2,})$/i;
 const ACCOUNT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export function normLogin(login) {
   const v = String(login || "").trim();
-  return /^op-/i.test(v) ? v.toUpperCase() : v.toLowerCase();
+  return v.includes("@") ? v.toLowerCase() : v.toUpperCase();
 }
 
 export function findAccount(doc, login) {
@@ -1126,15 +1150,20 @@ export function canManage(actorRole, targetRole) {
 export function validateAccount(rec, doc, registry) {
   if (!ACCOUNT_ID_RE.test(rec.id || "")) throw new HttpError(400, "account id: lower-case letters, digits, . _ -");
   if (!ROLES.includes(rec.role)) throw new HttpError(400, `role must be one of ${ROLES.join(", ")}`);
-  if (!LOGIN_RE.test(String(rec.login || "").trim())) throw new HttpError(400, "login must be an email address or an OP-### code");
+  if (!LOGIN_RE.test(String(rec.login || "").trim())) throw new HttpError(400, "login must be an email address or a staff ID such as MY-001");
   requireString(rec, "name", "account");
   const clash = findAccount(doc, rec.login);
   if (clash && clash.id !== rec.id) throw new HttpError(409, `login ${rec.login} already belongs to ${clash.id}`);
-  if (rec.role === "operator") {
-    if (!rec.operatorId) throw new HttpError(400, "an operator account needs operatorId");
+  if (rec.role === "operator" && !rec.operatorId) throw new HttpError(400, "an operator account needs operatorId");
+  // Operators, and Leads or Devs who also record, are linked to their person
+  // in Staff: that is whose takes "My performance" shows.
+  if (rec.operatorId) {
+    if (rec.role === "client") throw new HttpError(400, "a client account cannot be linked to a staff member");
     if (registry && !registry.operators.some((o) => o.id === rec.operatorId)) {
       throw new HttpError(400, `no person with id "${rec.operatorId}" in the registry`);
     }
+    const other = Object.values(doc.accounts || {}).find((a) => a.id !== rec.id && a.operatorId === rec.operatorId);
+    if (other) throw new HttpError(409, `that staff member is already linked to account ${other.id}`);
   }
   if (rec.projects != null && (!Array.isArray(rec.projects) || rec.projects.some((p) => typeof p !== "string"))) {
     throw new HttpError(400, "projects must be a list of project ids");
@@ -1151,7 +1180,7 @@ export function applyAccountUpsert(doc, body, actor, nowIso) {
     role: body.role ?? prev?.role,
     name: String(body.name ?? prev?.name ?? "").trim(),
     company: body.company ?? prev?.company ?? null,
-    operatorId: (body.role ?? prev?.role) === "operator" ? body.operatorId ?? prev?.operatorId ?? null : null,
+    operatorId: (body.role ?? prev?.role) === "client" ? null : body.operatorId !== undefined ? body.operatorId || null : prev?.operatorId ?? null,
     projects: (body.role ?? prev?.role) === "client" ? body.projects ?? prev?.projects ?? [] : [],
     disabled: body.disabled != null ? !!body.disabled : !!prev?.disabled,
     provenance: {

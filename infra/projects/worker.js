@@ -304,7 +304,8 @@ export async function caller(request, env, nowMs = Date.now()) {
     // Registry tokens carry the account's role. Devs and Leads see every
     // project; a client account its own (signed into the token); an operator
     // none. Tokens minted before roles existed were all admins.
-    if (!t.role || t.role === "dev" || t.role === "lead") return { who: t.sub, admin: true, projects: all };
+    // A Lead or Dev who also records is linked to their person in Staff (t.op).
+    if (!t.role || t.role === "dev" || t.role === "lead") return { who: t.sub, admin: true, projects: all, operator: t.op || null };
     if (t.role === "client") return { who: t.sub, admin: false, projects: clientProjects(t.projects, all, sameAccess(env)) };
     // An operator opens no project; only their own performance (/stats/me).
     if (t.role === "operator") return { who: t.sub, admin: false, projects: [], operator: t.op || null };

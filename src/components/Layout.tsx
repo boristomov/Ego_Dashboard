@@ -66,7 +66,12 @@ export function Layout() {
   // Leads see everything but Client connections; clients the same welcome +
   // data-browser nav as public visitors; operators only their own dashboard.
   const nav = isTeam
-    ? [...TEAM_NAV, ...(isAdmin ? ADMIN_NAV.filter((n) => isDev || n.to !== "/clients") : [])]
+    ? [
+        ...TEAM_NAV,
+        ...(isAdmin ? ADMIN_NAV.filter((n) => isDev || n.to !== "/clients") : []),
+        // A Lead or Dev who also records (linked to their entry in Staff).
+        ...(session?.operatorId ? OPERATOR_NAV : []),
+      ]
     : role === "operator"
       ? OPERATOR_NAV
       : PUBLIC_NAV;

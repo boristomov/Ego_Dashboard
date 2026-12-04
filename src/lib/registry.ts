@@ -369,11 +369,18 @@ export function taskReadiness(
 // Operators
 // ---------------------------------------------------------------------------
 
+/** What a person on the staff list does. A Lead also records, and shows up in
+ *  Performance like everyone else; the role is for display and filtering. */
+export type StaffRole = "operator" | "lead";
+export const STAFF_ROLES: StaffRole[] = ["operator", "lead"];
+
 export type Operator = {
   id: string;
   name: string;
-  /** Stamped into recordings. Stable across name changes. */
+  /** Stamped into recordings. Stable across name changes. `<site>-<NNN>`, e.g. MY-001. */
   code: string;
+  /** Missing means operator. */
+  role?: StaffRole;
   email?: string;
   site: CollectionSite | string;
   /** Station ids this operator normally works on. Not enforced. */
@@ -383,12 +390,45 @@ export type Operator = {
   provenance: Provenance;
 };
 
-/** Next free `OP-001`-style staff ID. Editable; this is only the default. */
-export function nextOperatorCode(operators: Operator[]): string {
+/**
+ * Staff IDs are `<site abbreviation>-<3 digits>`: MY-001 for the first person
+ * in Malaysia. Mirrors SITE_CODES in infra/registry-api/worker.js, which
+ * enforces it for new and changed IDs (older IDs such as DEV-01 stay valid).
+ */
+export const SITE_CODES: Record<string, string> = {
+  Malaysia: "MY",
+  Indonesia: "ID",
+  "US San Mateo": "US",
+  Beijing: "BEI",
+  Philippines: "PH",
+};
+export const STAFF_CODE_RE = /^([A-Z]{2,4})-(\d{3,})$/;
+
+export function siteCode(site: string): string | null {
+  return SITE_CODES[site] ?? null;
+}
+
+/** Why a staff ID is not acceptable for this site, or null when it is. */
+export function staffCodeProblem(code: string, site: string): string | null {
+  const m = STAFF_CODE_RE.exec(code);
+  const want = siteCode(site);
+  if (!m) return `Use the site abbreviation, a dash and three digits, e.g. ${want || "MY"}-001.`;
+  if (want && m[1] !== want) return `${site} staff IDs start with ${want}-.`;
+  return null;
+}
+
+/** Next free staff ID for a site: MY-001, MY-002, … Editable; this is only the default. */
+export function nextOperatorCode(operators: Operator[], site: string): string {
+  const prefix = siteCode(site) || "XX";
   const used = new Set(operators.map((o) => o.code));
-  let n = 1 + Math.max(0, ...operators.map((o) => Number(/^OP-(\d+)$/.exec(o.code)?.[1] || 0)));
-  while (used.has(`OP-${String(n).padStart(3, "0")}`)) n++;
-  return `OP-${String(n).padStart(3, "0")}`;
+  let n = 1;
+  for (const o of operators) {
+    const m = STAFF_CODE_RE.exec(o.code);
+    if (m && m[1] === prefix) n = Math.max(n, Number(m[2]) + 1);
+  }
+  const fmt = (k: number) => `${prefix}-${String(k).padStart(3, "0")}`;
+  while (used.has(fmt(n))) n++;
+  return fmt(n);
 }
 
 // ---------------------------------------------------------------------------

@@ -23,6 +23,8 @@ import {
   describeTarget,
   environmentsUsingAsset,
   nextOperatorCode,
+  staffCodeProblem,
+  type StaffRole,
   nextTaskVersion,
   taskReadiness,
   assetReadiness,
@@ -375,7 +377,8 @@ export function OperatorEditor({
   const { d, set, dirty } = useDraft(() => ({
     id: existing?.id ?? newId("op"),
     name: existing?.name ?? "",
-    code: existing?.code ?? nextOperatorCode(registry.operators),
+    code: existing?.code ?? nextOperatorCode(registry.operators, COLLECTION_SITES[0]),
+    role: (existing?.role ?? "operator") as StaffRole,
     email: existing?.email ?? "",
     site: (existing?.site ?? COLLECTION_SITES[0]) as string,
     stationIds: existing?.stationIds ?? [],
@@ -407,7 +410,16 @@ export function OperatorEditor({
   const codeTaken = registry.operators.some(
     (o) => o.id !== d.id && o.code === d.code.trim(),
   );
-  const blocked = !d.name.trim() || !d.code.trim() || codeTaken;
+  // Older IDs (DEV-01, …) stay valid as long as they are not changed.
+  const codeProblem = existing && existing.code === d.code.trim() ? null : staffCodeProblem(d.code.trim(), d.site);
+  const blocked = !d.name.trim() || !d.code.trim() || codeTaken || !!codeProblem;
+  // A new person's ID follows the site until someone types their own.
+  const pickSite = (site: string) => {
+    set("site", site);
+    if (!existing && d.code === nextOperatorCode(registry.operators, d.site)) {
+      set("code", nextOperatorCode(registry.operators, site));
+    }
+  };
 
   if (issued) {
     return (
@@ -451,10 +463,29 @@ export function OperatorEditor({
           <Text value={d.name} autoFocus onChange={(v) => set("name", v)} />
         </Field>
 
+        <Field label="Role" hint="A Lead who also records shows up in Performance like everyone else.">
+          <Pick
+            value={d.role}
+            onChange={(v) => set("role", v as StaffRole)}
+            options={[
+              { value: "operator", label: "Operator" },
+              { value: "lead", label: "Lead (also records)" },
+            ]}
+          />
+        </Field>
+
+        <Field label="Site" required>
+          <Pick
+            value={d.site}
+            onChange={pickSite}
+            options={COLLECTION_SITES.map((s) => ({ value: s as string, label: s }))}
+          />
+        </Field>
+
         <Field
           label="Staff ID"
           required
-          hint="Stamped into recordings, and stable across name changes. Short and unique. Not the login code."
+          hint="Site abbreviation and a number, e.g. MY-001. Stamped into recordings and stable across name changes. Not the login code."
         >
           <Text
             value={d.code}
@@ -462,6 +493,7 @@ export function OperatorEditor({
             onChange={(v) => set("code", v.toUpperCase().replace(/\s+/g, ""))}
           />
         </Field>
+        {codeProblem && !codeTaken && <Note kind="err">{codeProblem}</Note>}
         {codeTaken && (
           <Note kind="err">
             Another staff member already uses this ID. Duplicates make two
@@ -471,14 +503,6 @@ export function OperatorEditor({
 
         <Field label="Email">
           <Text value={d.email} onChange={(v) => set("email", v)} />
-        </Field>
-
-        <Field label="Site" required>
-          <Pick
-            value={d.site}
-            onChange={(v) => set("site", v)}
-            options={COLLECTION_SITES.map((s) => ({ value: s as string, label: s }))}
-          />
         </Field>
 
         <Field label="Started" hint="Optional. Used for tenure in performance reporting.">

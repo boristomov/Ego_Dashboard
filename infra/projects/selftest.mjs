@@ -69,6 +69,8 @@ const req = (path, init = {}, token) =>
   check(lead?.admin && lead.projects.includes("wirestock"), "a Lead is an admin of every project");
   const dev = await caller(asReq(await mint({ sub: "pedro", role: "dev", exp: now() + 60 }, SESSION_SECRET)), env);
   check(dev?.admin, "a Dev is an admin of every project");
+  const recLead = await caller(asReq(await mint({ sub: "sunil", role: "lead", op: "op-my1", exp: now() + 60 }, SESSION_SECRET)), env);
+  check(recLead?.admin && recLead.operator === "op-my1" && lead.operator === null, "a Lead who records carries their staff link; one who does not, none");
   const acct = await caller(asReq(await mint({ sub: "wirestock", role: "client", projects: ["wirestock"], exp: now() + 60 }, SESSION_SECRET)), env);
   check(acct && !acct.admin && acct.projects.join() === "wirestock,wirestock-my", "a client account sees its own projects, Wirestock MY with Wirestock");
   const op = await caller(asReq(await mint({ sub: "op-001", role: "operator", exp: now() + 60 }, SESSION_SECRET)), env);

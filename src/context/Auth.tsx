@@ -21,7 +21,7 @@ import { can, isTeamRole, type Feature, type Role } from "../lib/roles";
 //
 // Four roles (src/lib/roles.ts): Dev (everything), Lead (everything but Client
 // connections), Client (their projects in the data browser) and Operator
-// (their own performance dashboard). Operators sign in with their OP-### code.
+// (their own performance dashboard). Operators sign in with their staff ID (MY-001).
 //
 // New accounts get a one-time setup link (72 h): the person sets their own
 // password, so no one else ever knows it.
@@ -30,7 +30,7 @@ import { can, isTeamRole, type Feature, type Role } from "../lib/roles";
 export type { Role } from "../lib/roles";
 
 export type Session = {
-  /** What the person signs in with: an email, or an operator's OP-### code. */
+  /** What the person signs in with: an email, or an operator's staff ID (MY-001). */
   email: string;
   role: Role;
   name: string;

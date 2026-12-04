@@ -58,6 +58,17 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
     }
   };
 
+  const linkStaff = async (a: Account, operatorId: string) => {
+    try {
+      await saveAccount({ id: a.id, operatorId: operatorId || null });
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save");
+    }
+  };
+  const staffById = useMemo(() => new Map(registry.operators.map((o) => [o.id, o])), [registry.operators]);
+  const linkedIds = useMemo(() => new Set((accounts || []).map((a) => a.operatorId).filter(Boolean)), [accounts]);
+
   const toggleDisabled = async (a: Account) => {
     try {
       await saveAccount({ id: a.id, disabled: !a.disabled });
@@ -139,6 +150,32 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
                     {a.invitePending ? "Setup link sent, not used yet" : a.hasPassword ? "Password set" : "No password yet"}
                     {a.role === "client" && a.projects?.length ? ` · projects: ${a.projects.join(", ")}` : ""}
                   </div>
+                  {(a.role === "lead" || a.role === "dev") &&
+                    (isDev && canEdit ? (
+                      <label className="mt-1 flex items-center gap-1.5 text-xs text-text-muted">
+                        Records as
+                        <select
+                          className="input-base !w-auto !py-0.5 !text-xs"
+                          value={a.operatorId || ""}
+                          onChange={(e) => void linkStaff(a, e.target.value)}
+                        >
+                          <option value="">doesn't record</option>
+                          {registry.operators
+                            .filter((o) => o.state !== "retired" && (o.id === a.operatorId || !linkedIds.has(o.id)))
+                            .map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.code} · {o.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    ) : (
+                      a.operatorId && (
+                        <div className="text-xs text-text-muted">
+                          Records as {staffById.get(a.operatorId)?.code || a.operatorId}
+                        </div>
+                      )
+                    ))}
                 </div>
                 {canEdit && (
                   <div className="flex flex-shrink-0 flex-col gap-1">
@@ -163,6 +200,7 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
           registry={registry}
           isDev={isDev}
           taken={new Set((accounts || []).map((a) => a.id))}
+          linked={linkedIds}
           onClose={() => setAdding(false)}
           onCreated={(a) => {
             setAdding(false);
@@ -179,12 +217,14 @@ function NewAccount({
   registry,
   isDev,
   taken,
+  linked,
   onClose,
   onCreated,
 }: {
   registry: Registry;
   isDev: boolean;
   taken: Set<string>;
+  linked: Set<string | null | undefined>;
   onClose: () => void;
   onCreated: (a: Account) => void;
 }) {
@@ -215,7 +255,7 @@ function NewAccount({
         login: effLogin,
         name: effName,
         company: company.trim() || null,
-        operatorId: role === "operator" ? operatorId : null,
+        operatorId: role === "client" ? null : operatorId || null,
         projects: role === "client" ? projects.split(",").map((p) => p.trim()).filter(Boolean) : [],
       });
       onCreated(r.record);
@@ -242,11 +282,11 @@ function NewAccount({
         </label>
         {role === "operator" ? (
           <label className="grid gap-1 text-sm">
-            <span className="text-text-muted">Person (from Staff); they sign in with their OP code</span>
+            <span className="text-text-muted">Person (from Staff); they sign in with their staff ID, e.g. MY-001</span>
             <select className="input-base" value={operatorId} onChange={(e) => setOperatorId(e.target.value)} required>
               <option value="">Choose…</option>
               {registry.operators
-                .filter((o) => o.state !== "retired")
+                .filter((o) => o.state !== "retired" && !linked.has(o.id))
                 .map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.name} · {o.code} · {o.site}
@@ -268,6 +308,21 @@ function NewAccount({
               <span className="text-text-muted">Company</span>
               <input className="input-base" value={company} onChange={(e) => setCompany(e.target.value)} />
             </label>
+            {(role === "lead" || role === "dev") && (
+              <label className="grid gap-1 text-sm">
+                <span className="text-text-muted">Also records as (from Staff), so their takes show in Performance</span>
+                <select className="input-base" value={operatorId} onChange={(e) => setOperatorId(e.target.value)}>
+                  <option value="">Doesn't record</option>
+                  {registry.operators
+                    .filter((o) => o.state !== "retired" && !linked.has(o.id))
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.code} · {o.name} · {o.site}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             {role === "client" && (
               <label className="grid gap-1 text-sm">
                 <span className="text-text-muted">Projects they may open (comma separated ids)</span>

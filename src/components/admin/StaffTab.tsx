@@ -214,7 +214,14 @@ function StaffRow({
   return (
     <tr className="border-b border-border/50 align-middle text-text-muted last:border-0 hover:bg-panel-hover/60">
       <td className="px-4 py-3">
-        <div className="text-base font-semibold text-text">{op.name}</div>
+        <div className="flex items-center gap-2 text-base font-semibold text-text">
+          {op.name}
+          {op.role === "lead" && (
+            <span className="rounded border border-accent/50 bg-accent/15 px-1.5 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wider text-accent-hover">
+              Lead
+            </span>
+          )}
+        </div>
         {op.email && <div className="text-sm text-text-dim">{op.email}</div>}
       </td>
       <td className="px-4 py-3 font-mono text-cyan-300">{op.code}</td>
