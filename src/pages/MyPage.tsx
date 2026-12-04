@@ -13,15 +13,18 @@ import { PersonDashboard } from "../components/PersonDashboard";
  */
 export function MyPage() {
   const { session } = useAuth();
-  const [days, setDays] = useState(14);
+  const [days, setDays] = useState<number | "all">(14);
   const [doc, setDoc] = useState<StatsDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const to = new Date().toISOString().slice(0, 10);
-    const from = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
     setDoc(null);
-    fetchStats({ from, to, me: true })
+    const req =
+      days === "all"
+        ? { all: true, me: true }
+        : { from: new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10), to, me: true };
+    fetchStats(req)
       .then((d) => {
         setDoc(d);
         setError(null);
@@ -39,16 +42,16 @@ export function MyPage() {
         </div>
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Hi {session?.name || "there"}</h1>
-          <p className="text-sm text-text-muted">Your recording, the last {days} days</p>
+          <p className="text-sm text-text-muted">Your recording, {days === "all" ? "all time" : `the last ${days} days`}</p>
         </div>
         <div className="ml-auto flex rounded-lg border border-border bg-panel p-0.5">
-          {[7, 14, 30].map((r) => (
+          {([7, 14, 30, "all"] as const).map((r) => (
             <button
               key={r}
               onClick={() => setDays(r)}
               className={`rounded-md px-3 py-1.5 text-sm ${days === r ? "bg-accent/20 text-accent-hover" : "text-text-muted hover:text-text"}`}
             >
-              {r} days
+              {r === "all" ? "All time" : `${r} days`}
             </button>
           ))}
         </div>

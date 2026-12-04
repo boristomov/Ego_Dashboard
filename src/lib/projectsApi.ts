@@ -243,8 +243,10 @@ export function projectKeyUrl(id: string, grant: string, key: string, download =
 }
 
 /** Per-take performance facts for a date range (team: everyone or ?op=; operators: themselves). */
-export function fetchStats(opts: { from?: string; to?: string; op?: string; me?: boolean } = {}): Promise<import("./performance").StatsDoc> {
+/** `all`: everything in the ledger (from the first take); from/to are then ignored. */
+export function fetchStats(opts: { from?: string; to?: string; op?: string; me?: boolean; all?: boolean } = {}): Promise<import("./performance").StatsDoc> {
   const q = new URLSearchParams();
+  if (opts.all) q.set("range", "all");
   if (opts.from) q.set("from", opts.from);
   if (opts.to) q.set("to", opts.to);
   if (opts.op) q.set("op", opts.op);

@@ -483,6 +483,22 @@ async function freshCardEntries(env, project, index) {
 const LEDGER_DAYS = 3;
 const LEDGER_FETCH_MAX = 20;
 const STATS_MAX_DAYS = 92;
+// "All time" starts at the first ledger month; months before this are takes
+// from rigs whose clock was never set (1970-01), not real history.
+const STATS_EPOCH_MONTH = "2024-01";
+
+/** The ledger months that exist, oldest first (for "all time"). */
+async function ledgerMonths(env) {
+  try {
+    const { objects } = await listObjects(deleteCreds(env, env.PROJECTS_BUCKET), "projects/_ops/takes/", null, 2);
+    return objects
+      .map((o) => /(\d{4}-\d\d)\.json$/.exec(o.key)?.[1])
+      .filter((m) => m && m >= STATS_EPOCH_MONTH)
+      .sort();
+  } catch {
+    return [];
+  }
+}
 
 /** A take card as a ledger fact. Pure, for the self-test. */
 export function cardFact(c, etag) {
@@ -983,8 +999,11 @@ export default {
         const today = new Date().toISOString().slice(0, 10);
         const to = /^\d{4}-\d\d-\d\d$/.test(url.searchParams.get("to") || "") ? url.searchParams.get("to") : today;
         const dflt = new Date(Date.parse(to) - 13 * 86400000).toISOString().slice(0, 10);
-        const from = /^\d{4}-\d\d-\d\d$/.test(url.searchParams.get("from") || "") ? url.searchParams.get("from") : dflt;
-        if (from > to || Date.parse(to) - Date.parse(from) > STATS_MAX_DAYS * 86400000) return json({ error: `a range of at most ${STATS_MAX_DAYS} days` }, 400);
+        let from = /^\d{4}-\d\d-\d\d$/.test(url.searchParams.get("from") || "") ? url.searchParams.get("from") : dflt;
+        // range=all: from the first month of the ledger, trimmed below to the first take.
+        const all = url.searchParams.get("range") === "all";
+        if (all) from = `${(await ledgerMonths(env))[0] || to.slice(0, 7)}-01`;
+        else if (from > to || Date.parse(to) - Date.parse(from) > STATS_MAX_DAYS * 86400000) return json({ error: `a range of at most ${STATS_MAX_DAYS} days` }, 400);
         let only = null;
         if (path === "/stats/me" || !who.admin) {
           if (!who.operator) return json({ error: "this account is not linked to a person in Staff" }, 403);
@@ -993,7 +1012,9 @@ export default {
           only = url.searchParams.get("op");
         }
         if (!configured) return json({ error: "ego-projects is not configured" }, 500);
-        return json(await stats(env, ctx, who, from, to, only));
+        const doc = await stats(env, ctx, who, from, to, only);
+        if (all && doc.takes.length) doc.from = doc.takes[0].startedAt.slice(0, 10);
+        return json(doc);
       }
 
       if (path === "/projects" && request.method === "GET") {

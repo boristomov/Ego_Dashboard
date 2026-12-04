@@ -151,9 +151,11 @@ function Mini({ icon: Icon, label, value, warn }: { icon: typeof Hand; label: st
 function DailyBars({ p, target, selected, onSelect }: { p: PersonSummary; target: number; selected: string; onSelect: (d: string) => void }) {
   const peak = Math.max(target, ...p.days.map((d) => d.recordedSec / 3600), 0.5);
   const H = 140;
+  // All time can be months of days: thinner gaps, and month names instead of day numbers.
+  const long = p.days.length > 31;
   return (
     <div>
-      <div className="relative flex items-end gap-1" style={{ height: H }}>
+      <div className={`relative flex items-end ${long ? "gap-px" : "gap-1"}`} style={{ height: H }}>
         <div className="pointer-events-none absolute inset-x-0 border-t border-dashed border-text-dim/40" style={{ bottom: (target / peak) * H }}>
           <span className="absolute -top-4 right-0 text-[0.65rem] text-text-dim">target {target} h</span>
         </div>
@@ -175,10 +177,19 @@ function DailyBars({ p, target, selected, onSelect }: { p: PersonSummary; target
           );
         })}
       </div>
-      <div className="mt-1 flex gap-1">
+      <div className={`mt-1 flex ${long ? "gap-px" : "gap-1"}`}>
         {p.days.map((d, i) => (
-          <span key={d.date} className={`min-w-0 flex-1 truncate text-center text-[0.65rem] ${d.date === selected ? "text-accent-hover" : "text-text-dim"}`}>
-            {p.days.length <= 14 || i % 2 === 0 ? d.date.slice(8) : ""}
+          <span
+            key={d.date}
+            className={`min-w-0 flex-1 text-[0.65rem] ${long ? "overflow-visible whitespace-nowrap text-left" : "truncate text-center"} ${d.date === selected ? "text-accent-hover" : "text-text-dim"}`}
+          >
+            {long
+              ? d.date.endsWith("-01") || i === 0
+                ? new Date(`${d.date}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", timeZone: "UTC" })
+                : ""
+              : p.days.length <= 14 || i % 2 === 0
+                ? d.date.slice(8)
+                : ""}
           </span>
         ))}
       </div>

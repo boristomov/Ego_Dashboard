@@ -11,10 +11,13 @@ import { fetchStats, hasProjectsSession } from "../../lib/projectsApi";
 import { fmtHours, reasonLabel, summarise, type PersonSummary, type StatsDoc } from "../../lib/performance";
 import { PersonDashboard } from "../PersonDashboard";
 
-const RANGES = [7, 14, 30] as const;
+const RANGES = [7, 14, 30, "all"] as const;
+type Range = (typeof RANGES)[number];
+const rangeLabel = (r: Range) => (r === "all" ? "All time" : `${r} days`);
+const rangeSub = (r: Range) => (r === "all" ? "all time" : `last ${r} days`);
 
 export function PerformanceBoard() {
-  const [days, setDays] = useState<(typeof RANGES)[number]>(14);
+  const [days, setDays] = useState<Range>(14);
   const [doc, setDoc] = useState<StatsDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -29,9 +32,9 @@ export function PerformanceBoard() {
       return;
     }
     const to = new Date().toISOString().slice(0, 10);
-    const from = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+    const from = days === "all" ? undefined : new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
     setLoading(true);
-    fetchStats({ from, to })
+    fetchStats(days === "all" ? { all: true } : { from, to })
       .then((d) => {
         setDoc(d);
         setError(null);
@@ -69,7 +72,7 @@ export function PerformanceBoard() {
               {[person.code, person.role === "lead" ? "Lead" : "Operator", person.site, person.stations.length ? `station ${person.stations.join(", ")}` : null].filter(Boolean).join(" · ")}
             </div>
           </div>
-          <span className="ml-auto text-sm text-text-dim">Last {days} days</span>
+          <span className="ml-auto text-sm text-text-dim">{days === "all" ? "All time" : `Last ${days} days`}</span>
         </div>
         <PersonDashboard p={person} />
       </div>
@@ -86,7 +89,7 @@ export function PerformanceBoard() {
               onClick={() => setDays(r)}
               className={`rounded-md px-3 py-1.5 text-sm ${days === r ? "bg-accent/20 text-accent-hover" : "text-text-muted hover:text-text"}`}
             >
-              {r} days
+              {rangeLabel(r)}
             </button>
           ))}
         </div>
@@ -123,7 +126,7 @@ export function PerformanceBoard() {
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Stat label="Accepted footage" value={fmtHours(team.accepted)} sub={`of ${fmtHours(team.recorded)} recorded`} />
-            <Stat label="Takes" value={team.takes.toLocaleString()} sub={`last ${days} days`} />
+            <Stat label="Takes" value={team.takes.toLocaleString()} sub={rangeSub(days)} />
             <Stat label="Accepted" value={team.okPct == null ? "—" : `${Math.round(team.okPct)}%`} sub="of takes" />
             <Stat label="People recording" value={String(team.active)} sub={site || "all sites"} />
           </div>
@@ -187,7 +190,7 @@ function PersonCard({ p, onOpen }: { p: PersonSummary; onOpen: () => void }) {
           </div>
         </div>
       </div>
-      <div className="flex h-10 items-end gap-[2px]" title="Recorded per day (accepted in accent, to redo in red)">
+      <div className={`flex h-10 items-end ${p.days.length > 31 ? "gap-0" : "gap-[2px]"}`} title="Recorded per day (accepted in accent, to redo in red)">
         {p.days.map((d) => (
           <span key={d.date} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${d.date}: ${fmtHours(d.acceptedSec)} accepted, ${d.takes} takes`}>
             {d.recordedSec - d.acceptedSec > 0 && <span className="block rounded-t-sm bg-red-400/80" style={{ height: `${((d.recordedSec - d.acceptedSec) / peak) * 100}%` }} />}
