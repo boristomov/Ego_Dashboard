@@ -5,7 +5,7 @@
 // and MONITOR_BUCKET in the environment it also makes two real, read-only
 // requests: a listing of _monitor/ and a presigned GET.
 import crypto from "node:crypto";
-import worker, { audioKeyFor, pickSpread, signGet, verifyToken, windowListings } from "./worker.js";
+import worker, { audioKeyFor, isClipKey, pickSpread, signGet, verifyToken, windowListings } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -71,6 +71,39 @@ const check = (ok, name) => {
   check(res.status === 401, "clips require sign-in");
   const h = await (await worker.fetch(new Request("https://m.example/health"), {})).json();
   check(h.ok === false, "health reports an unconfigured Worker");
+}
+
+// ---- clip bytes (feedback frame picker) ----
+{
+  check(isClipKey("p/zz-test/2026-12-03/R04-20261203T101500Z/monitor_clip.webm"), "a project take's clip is a clip key");
+  check(isClipKey("Wash/20261022_012021/monitor_clip.webm"), "a legacy take's clip is a clip key");
+  for (const bad of ["Wash/20261022_012021/recording.svo2", "../monitor_clip.webm", "/a/monitor_clip.webm",
+    "a//monitor_clip.webm", "a/./monitor_clip.webm", "a/monitor_clip.webm.json", "", null]) {
+    check(!isClipKey(bad), `not a clip key: ${JSON.stringify(bad)}`);
+  }
+  const secret = "s3cret";
+  const payload = Buffer.from(JSON.stringify({ sub: "boris", role: "lead", exp: Math.floor(Date.now() / 1000) + 60 })).toString("base64url");
+  const tok = `${payload}.${crypto.createHmac("sha256", secret).update(payload).digest("base64url")}`;
+  const env = { SESSION_SECRET: secret, AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK", AWS_REGION: "us-west-2", MONITOR_BUCKET: "b" };
+  const r1 = await worker.fetch(new Request("https://m.example/clipbytes?key=a/monitor_clip.webm"), env);
+  check(r1.status === 401, "clip bytes require sign-in");
+  const r2 = await worker.fetch(new Request("https://m.example/clipbytes?key=a/recording.svo2", { headers: { authorization: `Bearer ${tok}` } }), env);
+  check(r2.status === 400, "clip bytes refuse anything but a clip");
+  const realFetch = globalThis.fetch;
+  let asked = null;
+  globalThis.fetch = async (u) => {
+    asked = String(u);
+    return new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), { status: 200, headers: { "content-length": "4" } });
+  };
+  try {
+    const r3 = await worker.fetch(new Request("https://m.example/clipbytes?key=p/x/2026-12-03/R04-1/monitor_clip.webm", { headers: { authorization: `Bearer ${tok}` } }), env);
+    const bytes = new Uint8Array(await r3.arrayBuffer());
+    check(r3.status === 200 && r3.headers.get("content-type") === "video/webm" && bytes.length === 4, "clip bytes stream through");
+    check(r3.headers.get("access-control-allow-origin") === "*", "clip bytes carry CORS");
+    check(asked === "https://b.s3.us-west-2.amazonaws.com/p/x/2026-12-03/R04-1/monitor_clip.webm", "reads exactly that clip");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 }
 
 // ---- signer: AWS's published presigned-URL example ----

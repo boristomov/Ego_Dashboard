@@ -7,6 +7,7 @@ import {
   KeyRound,
   LayoutGrid,
   Loader2,
+  MessageSquarePlus,
   RefreshCw,
   Rows3,
   ShieldCheck,
@@ -39,6 +40,8 @@ import {
   type Tone,
 } from "../lib/monitorApi";
 import { formatDuration, relativeAge } from "../lib/stations";
+import { FeedbackDialog } from "../components/monitoring/FeedbackDialog";
+import { FeedbackPanel } from "../components/monitoring/FeedbackPanel";
 
 const WINDOWS = [
   { minutes: 15, label: "15 min" },
@@ -81,6 +84,9 @@ export function MonitoringPage() {
   const [loading, setLoading] = useState(false);
   const [fetchedAt, setFetchedAt] = useState(0);
   const [focused, setFocused] = useState<MonitorClip | null>(null);
+  // Feedback being written: on a clip, or a team note ("team").
+  const [feedbackFor, setFeedbackFor] = useState<MonitorClip | "team" | null>(null);
+  const [feedbackVersion, setFeedbackVersion] = useState(0);
   const [, tick] = useState(0);
   const urls = useRef(new Map<string, { url: string; audioUrl?: string; at: number }>());
 
@@ -206,6 +212,8 @@ export function MonitoringPage() {
             <Stat label="Window" value={WINDOWS.find((w) => w.minutes === minutes)?.label ?? `${minutes} min`} />
           </div>
 
+          <FeedbackPanel version={feedbackVersion} onTeamNote={() => setFeedbackFor("team")} />
+
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
             <Segmented
               label="Window"
@@ -283,7 +291,17 @@ export function MonitoringPage() {
 
           <div className={`grid gap-4 ${GRID[size]}`}>
             {shown.map((c) => (
-              <ClipTile key={c.indexKey} clip={c} size={size} onOpen={() => setFocused(c)} />
+              <div key={c.indexKey} className="relative">
+                <ClipTile clip={c} size={size} onOpen={() => setFocused(c)} />
+                <button
+                  type="button"
+                  onClick={() => setFeedbackFor(c)}
+                  className="absolute right-2 top-11 z-10 inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/65 px-2 py-1 text-xs font-semibold text-white/90 backdrop-blur hover:bg-black/85 hover:text-white"
+                  title="Add feedback for the person who recorded this take"
+                >
+                  <MessageSquarePlus size={14} /> Feedback
+                </button>
+              </div>
             ))}
           </div>
         </>
@@ -299,7 +317,23 @@ export function MonitoringPage() {
           }}
         />
       )}
-      {focused && <ClipDetail clip={focused} onClose={() => setFocused(null)} />}
+      {focused && (
+        <ClipDetail
+          clip={focused}
+          onClose={() => setFocused(null)}
+          onFeedback={() => {
+            setFeedbackFor(focused);
+            setFocused(null);
+          }}
+        />
+      )}
+      {feedbackFor && (
+        <FeedbackDialog
+          clip={feedbackFor === "team" ? null : feedbackFor}
+          onClose={() => setFeedbackFor(null)}
+          onSent={() => setFeedbackVersion((v) => v + 1)}
+        />
+      )}
     </div>
   );
 }
@@ -578,7 +612,7 @@ function StatusPill({ status }: { status: string }) {
 
 // ---------------- Detail ----------------
 
-function ClipDetail({ clip, onClose }: { clip: MonitorClip; onClose: () => void }) {
+function ClipDetail({ clip, onClose, onFeedback }: { clip: MonitorClip; onClose: () => void; onFeedback: () => void }) {
   const q = clip.quality;
   const issues = clipIssues(q);
   useEffect(() => {
@@ -607,9 +641,14 @@ function ClipDetail({ clip, onClose }: { clip: MonitorClip; onClose: () => void 
               {recorded.toLocaleString()} · {relativeAge(recorded.getTime())}
             </span>
           </div>
-          <button type="button" className="btn !px-2" onClick={onClose} aria-label="Close">
-            <X size={16} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn" onClick={onFeedback} title="Send a note to whoever recorded this take">
+              <MessageSquarePlus size={15} /> Add feedback
+            </button>
+            <button type="button" className="btn !px-2" onClick={onClose} aria-label="Close">
+              <X size={16} />
+            </button>
+          </div>
         </div>
         <LoopVideo clip={clip} controls />
         <div className="grid gap-5 p-5 md:grid-cols-2">

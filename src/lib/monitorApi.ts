@@ -95,6 +95,9 @@ export interface MonitorClip {
   session: string;
   task: string;
   taskId: string | null;
+  /** Takes recorded since the projects upgrade (R<station>-<UTC start>). */
+  takeId?: string | null;
+  project?: string | null;
   operator: string;
   operatorId: string | null;
   site: string;
@@ -225,4 +228,29 @@ export function clipIssues(q: MonitorQuality): string[] {
   }
   if (q.audio && !q.audio.ok) out.push(`Audio: ${q.audio.summary}`);
   return out;
+}
+
+/**
+ * A clip's bytes through the Worker, as an object URL a canvas may read. The
+ * presigned clipUrl plays in a <video>, but with no CORS on the bucket its
+ * frames cannot be drawn into a canvas the page can export.
+ */
+export async function fetchClipBlobUrl(clipKey: string): Promise<string> {
+  if (!ENDPOINT) throw new RegistryApiError(0, "No monitoring endpoint configured");
+  const t = registryToken();
+  if (!t) throw new RegistryApiError(401, "Not signed in");
+  const res = await fetch(`${ENDPOINT}/clipbytes?key=${encodeURIComponent(clipKey)}`, {
+    headers: { Authorization: `Bearer ${t}` },
+  });
+  if (!res.ok) {
+    if (res.status === 401) signOut();
+    let msg = `HTTP ${res.status}`;
+    try {
+      msg = ((await res.json()) as { error?: string }).error || msg;
+    } catch {
+      /* keep the status */
+    }
+    throw new RegistryApiError(res.status, msg);
+  }
+  return URL.createObjectURL(await res.blob());
 }

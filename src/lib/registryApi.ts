@@ -363,3 +363,95 @@ export type RegistryHealth = {
 export function health(): Promise<RegistryHealth> {
   return req<RegistryHealth>("/health", {}, false);
 }
+
+// ---------------- Feedback to the station screens ----------------
+//
+// A note from Monitoring to the person who recorded a take (or to everyone),
+// shown on the station's screens between takes until acknowledged. Stored by
+// the registry Worker in _registry/feedback.json; images beside it. Stations
+// write their acknowledgements; the Worker merges them into this list.
+
+export type FeedbackScope = "person" | "team";
+
+export type FeedbackAck = {
+  operatorId: string | null;
+  operatorCode: string | null;
+  operatorName: string | null;
+  station: string | null;
+  at: string | null;
+};
+
+export type FeedbackClipRef = {
+  indexKey?: string | null;
+  station?: string | null;
+  task?: string | null;
+  recordedAt?: string | null;
+  atSec?: number | null;
+  operator?: string | null;
+};
+
+export type FeedbackItem = {
+  id: string;
+  scope: FeedbackScope;
+  operatorId: string | null;
+  operatorCode: string | null;
+  operatorName: string | null;
+  station: string | null;
+  takeId: string | null;
+  clip: FeedbackClipRef | null;
+  message: string;
+  image: string | null;
+  createdBy: { sub: string; name: string; role?: string };
+  createdAt: string;
+  expiresAt: string | null;
+  retractedAt?: string;
+  retractedBy?: string;
+  /** Added by GET /feedback. */
+  acks: FeedbackAck[];
+  status: "open" | "acknowledged" | "expired" | "retracted";
+  /** Team items: active staff who should see it. */
+  audience?: number;
+};
+
+export type NewFeedback = {
+  scope: FeedbackScope;
+  operatorId?: string | null;
+  message: string;
+  takeId?: string | null;
+  clip?: FeedbackClipRef;
+};
+
+export function listFeedback(days = 30): Promise<{ items: FeedbackItem[]; stationsRead: string[]; teamTtlDays: number }> {
+  return req(`/feedback?days=${days}`);
+}
+
+/** Store the (already annotated) JPEG first, then the item that names it. */
+export async function createFeedback(fb: NewFeedback, image: Blob | null): Promise<{ item: FeedbackItem }> {
+  let imageId: string | undefined;
+  if (image) {
+    const r = await req<{ imageId: string }>("/feedback/images", {
+      method: "POST",
+      headers: { "content-type": "image/jpeg" },
+      body: image,
+    });
+    imageId = r.imageId;
+  }
+  return req("/feedback", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...fb, ...(imageId ? { imageId } : {}) }),
+  });
+}
+
+export function retractFeedback(id: string): Promise<{ item: FeedbackItem }> {
+  return req(`/feedback/${encodeURIComponent(id)}/retract`, { method: "POST" });
+}
+
+/** An item's image as an object URL (the endpoint needs the Authorization header). */
+export async function feedbackImageUrl(id: string): Promise<string> {
+  const t = token();
+  if (!ENDPOINT || !t) throw new RegistryApiError(401, "Not signed in");
+  const res = await fetch(`${ENDPOINT}/feedback/${encodeURIComponent(id)}/image`, { headers: { Authorization: `Bearer ${t}` } });
+  if (!res.ok) throw new RegistryApiError(res.status, `HTTP ${res.status}`);
+  return URL.createObjectURL(await res.blob());
+}

@@ -8,6 +8,9 @@
 // quality summary. That work happens on the rig only while it is idle, and
 // only for takes already being uploaded; nothing here talks to a station.
 //
+// GET /clipbytes?key=<clipKey> streams one clip (the feedback frame picker
+// draws its frames into a canvas, which a presigned no-CORS URL does not allow).
+//
 // GET /clips?minutes=15&limit=24 lists the index for the window, reads the
 // entries and returns them with a short-lived signed URL for each clip, and
 // for its frame-aligned audio snippet (monitor_audio.wav) when the take has one.
@@ -205,6 +208,17 @@ export function audioKeyFor(entry) {
   return entry?.audioKey && want.endsWith("/monitor_audio.wav") && entry.audioKey === want ? want : null;
 }
 
+/** Only ever a monitoring clip, and a plain key. Pure, for the self-test. */
+export function isClipKey(key) {
+  return (
+    typeof key === "string" &&
+    key.length < 512 &&
+    /\/monitor_clip\.webm$/.test(key) &&
+    !key.startsWith("/") &&
+    !key.split("/").some((part) => part === "" || part === "." || part === "..")
+  );
+}
+
 async function listKeys(env, { prefix, startAfter }) {
   const keys = [];
   let token = null;
@@ -333,12 +347,31 @@ export default {
     if (url.pathname === "/health") {
       return json({ ok: configured && !!env.SESSION_SECRET, bucket: env.MONITOR_BUCKET || null, auth: !!env.SESSION_SECRET });
     }
-    if (url.pathname !== "/clips") return json({ error: "not found" }, 404);
+    if (url.pathname !== "/clips" && url.pathname !== "/clipbytes") return json({ error: "not found" }, 404);
 
     const m = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
     const actor = m ? await verifyToken(m[1], env.SESSION_SECRET) : null;
     if (!actor) return json({ error: "unauthorized" }, 401);
     if (!configured) return json({ error: "ego-monitor is not configured" }, 500);
+
+    // The clip's bytes through the Worker, for the dashboard's feedback frame
+    // picker: the data buckets have no CORS, so a presigned clip plays in a
+    // <video> but cannot be drawn into a canvas the page may read.
+    if (url.pathname === "/clipbytes") {
+      const key = url.searchParams.get("key") || "";
+      if (!isClipKey(key)) return json({ error: "not a monitoring clip" }, 400);
+      const res = await s3Get(env, key);
+      if (!res.ok) return json({ error: `clip read failed (S3 ${res.status})` }, res.status === 404 ? 404 : 502);
+      return new Response(res.body, {
+        status: 200,
+        headers: {
+          ...cors,
+          "content-type": "video/webm",
+          "cache-control": "private, max-age=600",
+          ...(res.headers.get("content-length") ? { "content-length": res.headers.get("content-length") } : {}),
+        },
+      });
+    }
 
     const minutes = Math.min(MAX_MINUTES, Math.max(1, Math.round(Number(url.searchParams.get("minutes")) || 15)));
     const limit = Math.min(MAX_ENTRIES, Math.max(1, Math.round(Number(url.searchParams.get("limit")) || 24)));

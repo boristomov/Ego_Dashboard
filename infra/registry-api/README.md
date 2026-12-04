@@ -55,6 +55,11 @@ altogether and is the better option.)
 | `DELETE` | `/registry/<kind>/<id>` | yes | Retire it (`?hard=1` to remove) |
 | `GET` | `/staff/codes` | yes | Every person's 4-digit login code, and when it was issued |
 | `POST` | `/staff/<id>/code` | yes | Issue a new code for one person (the old one stops working) |
+| `POST` | `/feedback/images` | yes | A JPEG (≤ 600 KB) for a feedback item → `{imageId}` |
+| `POST` | `/feedback` | yes | `{scope: person\|team, operatorId?, message, imageId?, takeId?, clip?}` → the item |
+| `GET` | `/feedback?days=30` | yes | Items, newest first, with station acknowledgements merged in |
+| `GET` | `/feedback/<id>/image` | yes | The item's image |
+| `POST` | `/feedback/<id>/retract` | yes | Stop stations showing it (kept, marked retracted) |
 
 `<kind>` is `task`, `operator`, `asset`, `environment`, `assignment` or
 `station`. A station record (id = the rig number) holds per-rig settings the
@@ -85,6 +90,27 @@ take everywhere it appears. Favourites and approvals (the green thumbs-up an
 admin gives after reviewing a take) use the same keys and document
 (`PUT`/`DELETE /favourites/<key>` and `/approvals/<key>`, no reason);
 `GET /flags` returns all three.
+
+### Feedback to the station screens
+
+Leads and Devs send a note from a Monitoring preview to the person who
+recorded the take (`scope: "person"`, shown only to them, on whichever
+station they log in to, until they acknowledge it; never expires) or to
+everyone (`scope: "team"`, each person acknowledges once, expires after 7
+days). The dashboard draws on a frame and posts the JPEG first
+(`/feedback/images`), then the item naming its `imageId`.
+
+| Object | Written by |
+| --- | --- |
+| `_registry/feedback.json` | this Worker (compare-and-swap, like flags) |
+| `_registry/feedback/<id>.jpg` | this Worker |
+| `_registry/feedback-acks/<station>.json` | that station's recorder only (`backend/app/feedback.py`, through its outbox) |
+
+Rigs poll `feedback.json` once a minute and show what is waiting between
+takes only (the recorder's `/api/feedback` answers `hold` during a take).
+`GET /feedback` reads the ack files of stations 1–`FEEDBACK_MAX_STATION`
+(default 12) plus any station the registry or an item names, because this
+key has no `ListBucket`. No IAM change: everything is under `_registry/`.
 
 ### Assignments
 

@@ -10,7 +10,7 @@
 //
 //   node infra/registry-api/selftest.mjs
 
-import {
+import worker, {
   applyUpsert,
   applyDelete,
   findReferences,
@@ -34,6 +34,14 @@ import {
   canManage,
   validateAccount,
   applyAccountUpsert,
+  feedbackId,
+  isJpeg,
+  buildFeedbackItem,
+  applyFeedbackAdd,
+  applyFeedbackRetract,
+  feedbackStations,
+  mergeFeedbackAcks,
+  FEEDBACK_ID_RE,
 } from "./worker.js";
 
 let passed = 0;
@@ -659,6 +667,167 @@ check("projects: rules, versions, assignments by project", () => {
   eq(applyDelete(a.registry, "project", "acme-kitchens", "pedro", T1, false).projects[0].state, "closed", "soft delete closes");
   rejects(() => applyDelete(a.registry, "project", "acme-kitchens", "pedro", T1, true), 409, "still referenced");
   rejects(() => applyDelete(a.registry, "task", "task-tea", "pedro", T1, true), 409, "project");
+});
+
+// ---------------------------------------------------------------------------
+// Feedback from Monitoring to the station screens
+
+check("feedback: ids sort by time and match the station's pattern", () => {
+  const a = feedbackId(new Date("2026-12-03T10:15:00.123Z"), () => new Uint8Array([1, 2, 255]));
+  eq(a, "fb-20261203t101500-0102ff", "id");
+  if (!FEEDBACK_ID_RE.test(a)) throw new Error("id fails FEEDBACK_ID_RE");
+  if (!(feedbackId(new Date("2026-12-04T00:00:00Z")) > a)) throw new Error("later id must sort after");
+  eq([isJpeg(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), isJpeg(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))], [true, false], "jpeg magic");
+});
+
+const FB_REG = {
+  operators: [
+    { id: "op-a", name: "Aina", code: "MY-001", site: "Malaysia", state: "active" },
+    { id: "op-b", name: "Budi", code: "MY-002", site: "Malaysia", state: "active" },
+    { id: "op-r", name: "Retired", code: "MY-003", site: "Malaysia", state: "retired" },
+  ],
+  stations: [{ id: "14" }],
+  assignments: [{ id: "as", target: { kind: "station", station: "15" } }],
+};
+const FB_WHO = { sub: "lead1", name: "Lead One", role: "lead" };
+const FB_T = "2026-12-03T10:00:00.000Z";
+
+check("feedback: a person item names the person from the registry", () => {
+  const it = buildFeedbackItem(
+    { scope: "person", operatorId: "op-a", message: "  Weight left on the table while cleaning  ", imageId: "fb-20261203t100000-aaaaaa",
+      takeId: "R02-20261203T095800Z", clip: { station: "2", task: "Clean table", recordedAt: "2026-12-03T09:58:00Z", atSec: 7.26, indexKey: "_monitor/x.json", junk: 1 } },
+    FB_REG, FB_WHO, FB_T, "fb-unused-000000");
+  eq([it.id, it.operatorCode, it.operatorName, it.station, it.expiresAt], ["fb-20261203t100000-aaaaaa", "MY-001", "Aina", "2", null], "person fields");
+  eq(it.message, "Weight left on the table while cleaning", "trimmed");
+  eq(it.image, "_registry/feedback/fb-20261203t100000-aaaaaa.jpg", "image key from the image id");
+  eq(it.clip.atSec, 7.3, "atSec rounded");
+  eq("junk" in it.clip, false, "unknown clip fields dropped");
+  eq(it.createdBy, { sub: "lead1", name: "Lead One", role: "lead" }, "createdBy");
+});
+
+check("feedback: team items expire in 7 days; bad bodies are refused", () => {
+  const t = buildFeedbackItem({ scope: "team", message: "Gloves off before calibration" }, FB_REG, FB_WHO, FB_T, "fb-new-123456");
+  eq([t.id, t.operatorId, t.image, t.clip, t.expiresAt], ["fb-new-123456", null, null, null, "2026-12-10T10:00:00.000Z"], "team fields");
+  rejects(() => buildFeedbackItem({ scope: "all", message: "x" }, FB_REG, FB_WHO, FB_T, "fb-x-000000"), 400, "scope");
+  rejects(() => buildFeedbackItem({ scope: "team", message: " " }, FB_REG, FB_WHO, FB_T, "fb-x-000000"), 400, "message or attach");
+  rejects(() => buildFeedbackItem({ scope: "team", message: "x".repeat(1001) }, FB_REG, FB_WHO, FB_T, "fb-x-000000"), 400, "1000");
+  rejects(() => buildFeedbackItem({ scope: "person", operatorId: "nobody", message: "x" }, FB_REG, FB_WHO, FB_T, "fb-x-000000"), 400, "no staff");
+  rejects(() => buildFeedbackItem({ scope: "person", operatorId: "op-r", message: "x" }, FB_REG, FB_WHO, FB_T, "fb-x-000000"), 400, "retired");
+  rejects(() => buildFeedbackItem({ scope: "team", message: "x", imageId: "../registry" }, FB_REG, FB_WHO, FB_T, "fb-x-000000"), 400, "imageId");
+});
+
+check("feedback: add refuses duplicates, retract keeps the item", () => {
+  const it = buildFeedbackItem({ scope: "team", message: "hi" }, FB_REG, FB_WHO, FB_T, "fb-one-000000");
+  const d1 = applyFeedbackAdd({ items: [] }, it, FB_T);
+  eq(d1.items.length, 1, "added");
+  rejects(() => applyFeedbackAdd(d1, it, FB_T), 409, "already exists");
+  const r = applyFeedbackRetract(d1, "fb-one-000000", "lead2", "2026-12-03T11:00:00Z");
+  eq([r.item.retractedAt, r.item.retractedBy, r.doc.items.length], ["2026-12-03T11:00:00Z", "lead2", 1], "retracted");
+  rejects(() => applyFeedbackRetract(d1, "fb-nope-000000", "x", FB_T), 404, "no feedback");
+});
+
+check("feedback: ack files read for 1..N, registry stations and item stations", () => {
+  eq(feedbackStations(FB_REG, [{ station: "21" }, { station: null }], 3), ["1", "2", "3", "14", "15", "21"], "stations");
+});
+
+check("feedback: acks merge per person; statuses", () => {
+  const now = Date.parse(FB_T);
+  const items = [
+    { id: "fb-p-000001", scope: "person", operatorId: "op-a", createdAt: "2026-12-03T09:00:00Z" },
+    { id: "fb-p-000002", scope: "person", operatorId: "op-b", createdAt: "2026-12-03T09:01:00Z" },
+    { id: "fb-t-000003", scope: "team", createdAt: "2026-12-03T09:02:00Z", expiresAt: "2026-12-10T09:02:00Z" },
+    { id: "fb-t-000004", scope: "team", createdAt: "2026-11-20T09:02:00Z", expiresAt: "2026-11-27T09:02:00Z" },
+    { id: "fb-r-000005", scope: "person", operatorId: "op-a", createdAt: "2026-12-03T09:03:00Z", retractedAt: "2026-12-03T09:30:00Z" },
+  ];
+  const ackDocs = [
+    { station: "2", acks: [
+      { id: "fb-p-000001", operatorId: "op-a", operatorCode: "MY-001", station: "2", at: "2026-12-03T09:10:00Z" },
+      { id: "fb-t-000003", operatorId: "op-a", station: "2", at: "2026-12-03T09:11:00Z" },
+      { id: "fb-p-000002", operatorId: "op-a", station: "2", at: "2026-12-03T09:12:00Z" },
+    ] },
+    { station: "3", acks: [
+      { id: "fb-t-000003", operatorId: "op-b", station: "3", at: "2026-12-03T09:20:00Z" },
+      { id: "fb-t-000003", operatorId: "op-b", station: "3", at: "2026-12-03T09:21:00Z" },
+    ] },
+  ];
+  const m = mergeFeedbackAcks(items, ackDocs, FB_REG, now);
+  eq(m.map((i) => i.id), ["fb-r-000005", "fb-t-000003", "fb-p-000002", "fb-p-000001", "fb-t-000004"], "newest first");
+  const by = Object.fromEntries(m.map((i) => [i.id, i]));
+  eq(by["fb-p-000001"].status, "acknowledged", "person acked");
+  eq(by["fb-p-000002"].status, "open", "only its own person can acknowledge it");
+  eq([by["fb-t-000003"].status, by["fb-t-000003"].acks.length, by["fb-t-000003"].audience], ["acknowledged", 2, 2], "team: every active person, deduped");
+  eq(by["fb-t-000004"].status, "expired", "expired");
+  eq(by["fb-r-000005"].status, "retracted", "retracted");
+});
+
+// The feedback routes end to end, against an in-memory bucket.
+await checkAsync("feedback: routes store an image, an item, and merge station acks", async () => {
+  const store = new Map(); // key -> {body: Uint8Array, etag}
+  let n = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    const key = decodeURIComponent(new URL(String(u)).pathname.slice(1));
+    const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    const have = store.get(key);
+    if (init.method === "PUT") {
+      if (h["if-none-match"] === "*" && have) return new Response("", { status: 412 });
+      if (h["if-match"] && (!have || have.etag !== h["if-match"])) return new Response("", { status: 412 });
+      const body = typeof init.body === "string" ? new TextEncoder().encode(init.body) : new Uint8Array(init.body);
+      store.set(key, { body, etag: `"e${++n}"` });
+      return new Response("", { status: 200 });
+    }
+    if (!have) return new Response("<Error/>", { status: 404 });
+    return new Response(init.method === "HEAD" ? null : have.body, { status: 200, headers: { etag: have.etag } });
+  };
+  const put = (key, doc) => store.set(key, { body: new TextEncoder().encode(JSON.stringify(doc)), etag: `"e${++n}"` });
+  try {
+    const secret = "fb-secret";
+    const env = { SESSION_SECRET: secret, REGISTRY_BUCKET: "b", AWS_REGION: "us-west-2", AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK" };
+    const b64 = (x) => Buffer.from(x).toString("base64url");
+    const mint = async (claims) => {
+      const payload = b64(JSON.stringify({ ...claims, exp: Math.floor(Date.now() / 1000) + 600 }));
+      const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return `${payload}.${b64(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(payload))))}`;
+    };
+    const lead = await mint({ sub: "lead1", role: "lead", name: "Lead One" });
+    const client = await mint({ sub: "c1", role: "client", name: "Client" });
+    const call = (path, init = {}, tok = lead) =>
+      worker.fetch(new Request(`https://r.example${path}`, { ...init, headers: { authorization: `Bearer ${tok}`, ...(init.headers || {}) } }), env);
+    put("_registry/registry.json", { schemaVersion: 3, ...FB_REG, tasks: [], assets: [], environments: [], projects: [] });
+
+    eq((await call("/feedback", {}, client)).status, 403, "clients cannot read feedback");
+    eq((await call("/feedback/images", { method: "POST", body: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) })).status, 400, "PNG refused");
+    const img = await call("/feedback/images", { method: "POST", body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2]), headers: { "content-type": "image/jpeg" } });
+    eq(img.status, 201, "image stored");
+    const { imageId } = await img.json();
+    eq(store.has(`_registry/feedback/${imageId}.jpg`), true, "image at its key");
+
+    const r1 = await call("/feedback", { method: "POST", body: JSON.stringify({ scope: "person", operatorId: "op-a", message: "Weight on the table", imageId, clip: { station: "2", task: "Clean" } }) });
+    eq(r1.status, 201, "person item created");
+    const item = (await r1.json()).item;
+    eq([item.id, item.createdBy.name], [imageId, "Lead One"], "item takes the image id; creator named from the token");
+    eq((await call("/feedback", { method: "POST", body: JSON.stringify({ scope: "team", message: "x", imageId: "fb-nothere-000000" }) })).status, 400, "an image that was not stored is refused");
+    const r2 = await call("/feedback", { method: "POST", body: JSON.stringify({ scope: "team", message: "Gloves off before calibration" }) });
+    eq(r2.status, 201, "team item created");
+    const team = (await r2.json()).item;
+
+    put("_registry/feedback-acks/2.json", { station: "2", acks: [{ id: imageId, operatorId: "op-a", operatorCode: "MY-001", station: "2", at: "2026-12-03T10:00:00Z" }] });
+    put("_registry/feedback-acks/3.json", { station: "3", acks: [{ id: team.id, operatorId: "op-b", station: "3", at: "2026-12-03T10:01:00Z" }] });
+    const list = await (await call("/feedback")).json();
+    const by = Object.fromEntries(list.items.map((i) => [i.id, i]));
+    eq(by[imageId].status, "acknowledged", "person item acknowledged from station 2's file");
+    eq([by[team.id].status, by[team.id].acks.length, by[team.id].audience], ["open", 1, 2], "team item: 1 of 2");
+    eq(list.stationsRead, ["2", "3"], "ack files found");
+
+    const imgRes = await call(`/feedback/${imageId}/image`);
+    eq([imgRes.status, imgRes.headers.get("content-type"), (await imgRes.arrayBuffer()).byteLength], [200, "image/jpeg", 6], "image served");
+    const rr = await call(`/feedback/${team.id}/retract`, { method: "POST" });
+    eq((await rr.json()).item.retractedBy, "lead1", "retracted by the caller");
+    const after = await (await call("/feedback")).json();
+    eq(after.items.find((i) => i.id === team.id).status, "retracted", "listed as retracted");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 // ---------------------------------------------------------------------------

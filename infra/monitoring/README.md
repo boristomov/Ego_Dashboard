@@ -66,6 +66,7 @@ others off the wall.
 | --- | --- | --- | --- |
 | `GET` | `/health` | none | Which settings resolve |
 | `GET` | `/clips?minutes=15&limit=24` | Bearer | Index entries in the window, each with a `clipUrl`, and an `audioUrl` when the take has sound |
+| `GET` | `/clipbytes?key=<clipKey>` | Bearer | One `*/monitor_clip.webm`, streamed through the Worker with CORS, so the feedback frame picker can draw its frames into a canvas (the bucket has no CORS) |
 
 `minutes` is clamped to 1–1440 and `limit` to 1–40. Responses are cached at
 the edge for 20 s after the token check.

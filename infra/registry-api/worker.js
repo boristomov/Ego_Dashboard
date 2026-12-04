@@ -955,6 +955,227 @@ async function casFlags(env, mutate) {
 }
 
 // ---------------------------------------------------------------------------
+// Feedback from Monitoring to the station screens
+// ---------------------------------------------------------------------------
+//
+// A Lead watching a take's preview sends a note, optionally with an annotated
+// frame, to the person who recorded it (scope "person") or to everyone
+// (scope "team"). Stations poll _registry/feedback.json (they read the
+// registry the same way) and show unacknowledged items between takes.
+//
+//   _registry/feedback.json              {schemaVersion, generatedAt, items:[...]}, CAS-written here
+//   _registry/feedback/<id>.jpg          an item's image (POST /feedback/images first)
+//   _registry/feedback-acks/<station>.json  acks made on that station; each
+//                                        station writes only its own file
+//
+// Acks are per person: a team item is done for someone once they tap "Got it"
+// on any station. With nobody logged in, a station acknowledges for itself
+// (operatorId null). Person items never expire; team items do after 7 days.
+// This key has no ListBucket, so the ack files read are the stations the
+// registry names, the ones on the items, and 1..FEEDBACK_MAX_STATION.
+
+const FEEDBACK_KEY_DEFAULT = "_registry/feedback.json";
+export const FEEDBACK_IMAGE_PREFIX = "_registry/feedback/";
+export const FEEDBACK_ACKS_PREFIX = "_registry/feedback-acks/";
+export const FEEDBACK_TEAM_TTL_DAYS = 7;
+export const FEEDBACK_ID_RE = /^fb-[0-9a-z-]{3,60}$/;
+const FEEDBACK_MAX_ITEMS = 2000;
+const FEEDBACK_MAX_MESSAGE = 1000;
+export const FEEDBACK_MAX_IMAGE_BYTES = 600 * 1024;
+const FEEDBACK_DEFAULT_MAX_STATION = 12;
+const FEEDBACK_MAX_STATIONS = 30;
+
+/** fb-<UTC yyyymmddThhmmss>-<6 hex>, lower case: sorts by creation. */
+export function feedbackId(now = new Date(), rand = () => crypto.getRandomValues(new Uint8Array(3))) {
+  const stamp = now.toISOString().replace(/[-:]|\.\d{3}Z$/g, "").toLowerCase();
+  return `fb-${stamp}-${hex(rand())}`;
+}
+
+export function isJpeg(bytes) {
+  const b = new Uint8Array(bytes);
+  return b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+}
+
+const cleanStr = (v, max = 200) => (v == null ? null : String(v).slice(0, max) || null);
+
+/**
+ * The stored item for a POST /feedback body. Throws HttpError on anything a
+ * station could not show. `imageId`, when given, is the id the image was
+ * stored under and becomes the item's id. Pure, for the self-test.
+ */
+export function buildFeedbackItem(body, registry, who, nowIso, newId) {
+  if (!body || typeof body !== "object") throw new HttpError(400, "body must be a JSON object");
+  const scope = body.scope;
+  if (scope !== "person" && scope !== "team") throw new HttpError(400, 'scope must be "person" or "team"');
+  const message = String(body.message || "").trim();
+  if (!message && !body.imageId) throw new HttpError(400, "write a message or attach an image");
+  if (message.length > FEEDBACK_MAX_MESSAGE) throw new HttpError(400, `message is over ${FEEDBACK_MAX_MESSAGE} characters`);
+  let id = newId;
+  if (body.imageId != null) {
+    if (!FEEDBACK_ID_RE.test(String(body.imageId))) throw new HttpError(400, "invalid imageId");
+    id = String(body.imageId);
+  }
+  let person = null;
+  if (scope === "person") {
+    const opId = String(body.operatorId || "");
+    person = (registry.operators || []).find((o) => o.id === opId);
+    if (!person) throw new HttpError(400, `no staff member with id "${opId}"`);
+    if (person.state === "retired") throw new HttpError(400, `${person.name} is retired`);
+  }
+  const c = body.clip && typeof body.clip === "object" ? body.clip : {};
+  const atSec = Number(c.atSec);
+  const clip = {
+    indexKey: cleanStr(c.indexKey, 300),
+    station: cleanStr(c.station, 8),
+    task: cleanStr(c.task, 200),
+    recordedAt: cleanStr(c.recordedAt, 40),
+    atSec: Number.isFinite(atSec) && atSec >= 0 ? Math.round(atSec * 10) / 10 : null,
+    operator: cleanStr(c.operator, 120),
+  };
+  const hasClip = Object.values(clip).some((v) => v != null);
+  const expires =
+    scope === "team" ? new Date(Date.parse(nowIso) + FEEDBACK_TEAM_TTL_DAYS * 86400_000).toISOString() : null;
+  return {
+    id,
+    scope,
+    operatorId: person ? person.id : null,
+    operatorCode: person ? person.code || null : null,
+    operatorName: person ? person.name || null : null,
+    station: clip.station,
+    takeId: cleanStr(body.takeId, 80),
+    clip: hasClip ? clip : null,
+    message,
+    image: body.imageId != null ? `${FEEDBACK_IMAGE_PREFIX}${id}.jpg` : null,
+    createdBy: { sub: who.sub, name: who.name || who.sub, role: who.role },
+    createdAt: nowIso,
+    expiresAt: expires,
+  };
+}
+
+export function applyFeedbackAdd(doc, item, nowIso) {
+  const items = doc.items || [];
+  if (items.some((i) => i.id === item.id)) throw new HttpError(409, `feedback ${item.id} already exists`);
+  // Bounded: the oldest finished items go first (retracted, expired, then oldest).
+  let next = [...items, item];
+  if (next.length > FEEDBACK_MAX_ITEMS) {
+    const now = Date.parse(nowIso);
+    const done = (i) => i.retractedAt || (i.expiresAt && Date.parse(i.expiresAt) < now);
+    const drop = new Set(
+      [...next.filter(done), ...next.filter((i) => !done(i))].slice(0, next.length - FEEDBACK_MAX_ITEMS).map((i) => i.id),
+    );
+    next = next.filter((i) => !drop.has(i.id));
+  }
+  return { ...doc, schemaVersion: 1, generatedAt: nowIso, items: next };
+}
+
+export function applyFeedbackRetract(doc, id, actor, nowIso) {
+  const items = doc.items || [];
+  const it = items.find((i) => i.id === id);
+  if (!it) throw new HttpError(404, `no feedback ${id}`);
+  if (it.retractedAt) return { doc, item: it };
+  const item = { ...it, retractedAt: nowIso, retractedBy: actor };
+  return { doc: { ...doc, generatedAt: nowIso, items: items.map((i) => (i.id === id ? item : i)) }, item };
+}
+
+/** The station ack files to read. Pure, for the self-test. */
+export function feedbackStations(registry, items, maxStation = FEEDBACK_DEFAULT_MAX_STATION) {
+  const set = new Set();
+  for (let n = 1; n <= maxStation; n++) set.add(String(n));
+  for (const s of registry?.stations || []) set.add(String(s.id));
+  for (const a of registry?.assignments || []) if (a?.target?.kind === "station") set.add(String(a.target.station));
+  for (const i of items || []) if (i.station) set.add(String(i.station));
+  return [...set].filter((s) => /^\d{1,4}$/.test(s)).sort((a, b) => Number(a) - Number(b)).slice(0, FEEDBACK_MAX_STATIONS);
+}
+
+/**
+ * Items newest first, each with its acks and a status: "open", "acknowledged"
+ * (person item acked, or every active staff member acked a team item),
+ * "expired" or "retracted". Pure, for the self-test.
+ */
+export function mergeFeedbackAcks(items, ackDocs, registry, nowMs) {
+  const byItem = new Map();
+  for (const d of ackDocs || []) {
+    for (const a of d?.acks || []) {
+      if (!a || !a.id) continue;
+      if (!byItem.has(a.id)) byItem.set(a.id, []);
+      const list = byItem.get(a.id);
+      const who = a.operatorId || `station:${a.station}`;
+      if (!list.some((x) => (x.operatorId || `station:${x.station}`) === who)) {
+        list.push({
+          operatorId: a.operatorId || null,
+          operatorCode: a.operatorCode || null,
+          operatorName: a.operatorName || null,
+          station: a.station != null ? String(a.station) : null,
+          at: a.at || null,
+        });
+      }
+    }
+  }
+  const staff = (registry?.operators || []).filter((o) => o.state !== "retired");
+  return [...(items || [])]
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .map((i) => {
+      const acks = (byItem.get(i.id) || []).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      let status = "open";
+      if (i.retractedAt) status = "retracted";
+      else if (i.scope === "person" && acks.some((a) => a.operatorId === i.operatorId)) status = "acknowledged";
+      else if (i.scope === "team" && staff.length && staff.every((o) => acks.some((a) => a.operatorId === o.id))) {
+        status = "acknowledged";
+      } else if (i.expiresAt && Date.parse(i.expiresAt) < nowMs) status = "expired";
+      const out = { ...i, acks, status };
+      if (i.scope === "team") out.audience = staff.length;
+      return out;
+    });
+}
+
+async function readFeedback(env) {
+  const cfg = s3Config(env, env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT);
+  const res = await s3Fetch({ method: "GET", ...cfg });
+  if (res.status === 404) return { doc: { schemaVersion: 1, generatedAt: null, items: [] }, etag: null };
+  if (!res.ok) throw new HttpError(502, `feedback read failed (S3 ${res.status})`);
+  try {
+    const doc = JSON.parse(await res.text());
+    doc.items = Array.isArray(doc.items) ? doc.items : [];
+    return { doc, etag: res.headers.get("etag") };
+  } catch {
+    throw new HttpError(500, "stored feedback is not valid JSON; restore a prior S3 version");
+  }
+}
+
+async function casFeedback(env, mutate) {
+  const key = env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const { doc, etag } = await readFeedback(env);
+    const { next, result } = mutate(doc);
+    const put = await writeRegistry(env, next, etag, key);
+    if (put.ok) return result;
+    lastStatus = put.status;
+    if (put.status !== 412 && put.status !== 409) {
+      throw new HttpError(502, `store rejected feedback write (S3 ${put.status})`);
+    }
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1) + Math.random() * 40));
+  }
+  throw new HttpError(503, `feedback too contended (last S3 ${lastStatus})`);
+}
+
+async function readAckDocs(env, stations) {
+  const docs = await Promise.all(
+    stations.map(async (s) => {
+      const res = await s3Fetch({ method: "GET", ...s3Config(env, `${FEEDBACK_ACKS_PREFIX}${s}.json`) });
+      if (res.status === 404) return null;
+      if (!res.ok) return { station: s, acks: [], error: `S3 ${res.status}` };
+      try {
+        return JSON.parse(await res.text());
+      } catch {
+        return { station: s, acks: [], error: "not JSON" };
+      }
+    }),
+  );
+  return docs.filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
 // Authentication
 // ---------------------------------------------------------------------------
 //
@@ -1058,7 +1279,7 @@ async function verifyToken(token, env) {
     if (!claims.sub || claims.kind === "project-client") return null;
     // Tokens minted before roles existed were all admins: they get Lead
     // rights until they expire (12 h), never Dev.
-    return { sub: claims.sub, role: ROLES.includes(claims.role) ? claims.role : "lead", op: claims.op || null };
+    return { sub: claims.sub, role: ROLES.includes(claims.role) ? claims.role : "lead", op: claims.op || null, name: claims.name || null };
   } catch {
     return null;
   }
@@ -1092,7 +1313,7 @@ async function whoami(request, env) {
     // A Cloudflare Access user is on the team; their account says how far.
     const { doc } = await readAccounts(env).catch(() => ({ doc: { accounts: {} } }));
     const acct = findAccount(doc, viaAccess);
-    return { sub: acct?.id || viaAccess, role: acct && !acct.disabled ? acct.role : "lead", op: acct?.operatorId || null };
+    return { sub: acct?.id || viaAccess, role: acct && !acct.disabled ? acct.role : "lead", op: acct?.operatorId || null, name: acct?.name || null };
   }
   const auth = request.headers.get("authorization") || "";
   const m = /^Bearer\s+(.+)$/i.exec(auth);
@@ -1289,6 +1510,7 @@ export default {
               store: cfg.bucket ? `s3://${cfg.bucket}/${cfg.key}` : null,
               staffCodes: cfg.bucket ? `s3://${cfg.bucket}/${env.ACCESS_KEY || ACCESS_KEY_DEFAULT}` : null,
               flags: cfg.bucket ? `s3://${cfg.bucket}/${env.FLAGS_KEY || FLAGS_KEY_DEFAULT}` : null,
+              feedback: cfg.bucket ? `s3://${cfg.bucket}/${env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT}` : null,
             signable: !!(cfg.accessKeyId && cfg.secretAccessKey && cfg.region),
             auth: {
               cloudflareAccess: !!(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD),
@@ -1513,6 +1735,77 @@ export default {
           return { next: r.doc, result: r.flag };
         });
         return json({ ok: true, key, flag }, 200, cors);
+      }
+
+      // Feedback for the station screens (see "Feedback from Monitoring" above).
+      if (path === "/feedback/images" && request.method === "POST") {
+        const bytes = await request.arrayBuffer();
+        if (bytes.byteLength > FEEDBACK_MAX_IMAGE_BYTES) {
+          return json({ error: `image is over ${FEEDBACK_MAX_IMAGE_BYTES >> 10} KB` }, 413, cors);
+        }
+        if (!isJpeg(bytes)) return json({ error: "image must be a JPEG" }, 400, cors);
+        const imageId = feedbackId();
+        const put = await s3Fetch({
+          method: "PUT",
+          ...s3Config(env, `${FEEDBACK_IMAGE_PREFIX}${imageId}.jpg`),
+          body: bytes,
+          headers: { "content-type": "image/jpeg", "if-none-match": "*" },
+        });
+        if (!put.ok) return json({ error: `store rejected the image (S3 ${put.status})` }, 502, cors);
+        return json({ ok: true, imageId }, 201, cors);
+      }
+      if (path === "/feedback" && request.method === "POST") {
+        const raw = await request.text();
+        if (raw.length > MAX_BODY_BYTES) return json({ error: "body too large" }, 413, cors);
+        let body;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return json({ error: "body is not valid JSON" }, 400, cors);
+        }
+        const { registry } = await readRegistry(env);
+        const nowIso = new Date().toISOString();
+        const item = buildFeedbackItem(body, registry, who, nowIso, feedbackId());
+        if (item.image) {
+          const head = await s3Fetch({ method: "HEAD", ...s3Config(env, item.image) });
+          if (!head.ok) return json({ error: "the image was not stored; upload it again" }, 400, cors);
+        }
+        await casFeedback(env, (doc) => ({ next: applyFeedbackAdd(doc, item, nowIso), result: null }));
+        return json({ ok: true, item }, 201, cors);
+      }
+      if (path === "/feedback" && request.method === "GET") {
+        const [{ doc }, { registry }] = await Promise.all([readFeedback(env), readRegistry(env)]);
+        const days = Math.min(365, Math.max(1, Number(url.searchParams.get("days")) || 30));
+        const since = Date.now() - days * 86400_000;
+        const items = doc.items.filter((i) => Date.parse(i.createdAt) >= since);
+        const max = Number(env.FEEDBACK_MAX_STATION) || undefined;
+        const ackDocs = await readAckDocs(env, feedbackStations(registry, doc.items, max));
+        return json(
+          {
+            items: mergeFeedbackAcks(items, ackDocs, registry, Date.now()),
+            stationsRead: ackDocs.map((d) => String(d.station)),
+            teamTtlDays: FEEDBACK_TEAM_TTL_DAYS,
+          },
+          200,
+          cors,
+        );
+      }
+      const fbm = /^\/feedback\/(fb-[0-9a-z-]{3,60})\/(image|retract)$/.exec(path);
+      if (fbm && fbm[2] === "image" && request.method === "GET") {
+        const res = await s3Fetch({ method: "GET", ...s3Config(env, `${FEEDBACK_IMAGE_PREFIX}${fbm[1]}.jpg`) });
+        if (res.status === 404) return json({ error: "no image" }, 404, cors);
+        if (!res.ok) return json({ error: `image read failed (S3 ${res.status})` }, 502, cors);
+        return new Response(res.body, {
+          status: 200,
+          headers: { ...cors, "content-type": "image/jpeg", "cache-control": "private, max-age=3600" },
+        });
+      }
+      if (fbm && fbm[2] === "retract" && request.method === "POST") {
+        const item = await casFeedback(env, (doc) => {
+          const r = applyFeedbackRetract(doc, fbm[1], actor, new Date().toISOString());
+          return { next: r.doc, result: r.item };
+        });
+        return json({ ok: true, item }, 200, cors);
       }
 
       const m = /^\/registry\/(task|operator|asset|environment|assignment|station|project)\/(.+)$/.exec(path);
