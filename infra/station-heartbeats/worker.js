@@ -169,6 +169,73 @@ async function collect(env) {
   return doc;
 }
 
+// ---------------------------------------------------------------- telemetry
+//
+// Each station also writes one document per UTC day,
+// _fleet/telemetry/<YYYY-MM-DD>/<stationId>.json.gz (gzipped JSON, sent with
+// Content-Encoding: gzip so fetch hands back plain JSON). The ".json.gz"
+// suffix keeps these out of the heartbeat listing above, which takes "*.json".
+// GET /telemetry?days=N (1-7, default 1) or ?date=YYYY-MM-DD, optional
+// &station=<id>: {generatedAt, days: [{date, stations: [doc, ...]}]}.
+// Per-minute power, recording seconds, each take's frame-gap summary.
+
+const MAX_TELEMETRY_BYTES = 3 * 1024 * 1024;
+const TELEMETRY_CACHE_SECONDS = 120;
+
+async function listTelemetry(env, date) {
+  const prefix = `${env.FLEET_PREFIX || "_fleet/"}telemetry/${date}/`;
+  const res = await s3Get(env, "", { "list-type": "2", prefix });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`list ${res.status}: ${xmlField(body, "Code") || body.slice(0, 120)}`);
+  const keys = [];
+  for (const m of body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+    const key = xmlField(m[1], "Key");
+    const size = Number(xmlField(m[1], "Size") || 0);
+    if (key && key.endsWith(".json.gz") && size <= MAX_TELEMETRY_BYTES) keys.push(key);
+  }
+  return keys;
+}
+
+async function collectTelemetry(env, dates, station) {
+  const notes = [];
+  const days = await Promise.all(
+    dates.map(async (date) => {
+      let keys = [];
+      try {
+        keys = await listTelemetry(env, date);
+      } catch (err) {
+        notes.push(`${date}: ${err.message}`);
+      }
+      if (station) keys = keys.filter((k) => k.endsWith(`/${station}.json.gz`));
+      const docs = await Promise.all(
+        keys.slice(0, 10).map(async (key) => {
+          try {
+            const res = await s3Get(env, key);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return JSON.parse(await res.text());
+          } catch (err) {
+            notes.push(`${key}: ${err.message}`);
+            return null;
+          }
+        }),
+      );
+      return { date, stations: docs.filter(Boolean) };
+    }),
+  );
+  const doc = { generatedAt: new Date().toISOString(), days };
+  if (notes.length) doc.warnings = notes;
+  return doc;
+}
+
+function telemetryDates(url) {
+  const date = url.searchParams.get("date");
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) return [date];
+  const n = Math.max(1, Math.min(7, Number(url.searchParams.get("days") || 1) || 1));
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(new Date(Date.now() - i * 86400000).toISOString().slice(0, 10));
+  return out;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const cors = {
@@ -192,6 +259,23 @@ export default {
     );
     if (url.pathname === "/health") {
       return json({ ok: configured, bucket: env.FLEET_BUCKET || null, region: env.AWS_REGION || null });
+    }
+    if (url.pathname === "/telemetry") {
+      if (!configured) return json({ error: "ego-stations is not configured" }, 500);
+      const dates = telemetryDates(url);
+      const station = (url.searchParams.get("station") || "").replace(/[^A-Za-z0-9_.-]/g, "");
+      const tKey = new Request(`${url.origin}/telemetry?d=${dates.join(",")}&s=${station}`);
+      const tHit = await caches.default.match(tKey);
+      if (tHit) return tHit;
+      try {
+        const res = json(await collectTelemetry(env, dates, station), 200, {
+          "Cache-Control": `public, max-age=${TELEMETRY_CACHE_SECONDS}`,
+        });
+        ctx.waitUntil(caches.default.put(tKey, res.clone()));
+        return res;
+      } catch (err) {
+        return json({ error: `Could not read telemetry: ${err.message}` }, 502, { "Cache-Control": "no-store" });
+      }
     }
     if (url.pathname !== "/stations") return new Response("not found", { status: 404, headers: cors });
     if (!configured) return json({ error: "ego-stations is not configured" }, 500);

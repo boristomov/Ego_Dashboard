@@ -28,6 +28,7 @@ nothing.
 | --- | --- | --- |
 | `GET` | `/health` | Whether credentials, region and bucket are set |
 | `GET` | `/stations` | `{generatedAt, stations, source: "live"}`, the shape of `stations.json` |
+| `GET` | `/telemetry?days=N` or `?date=YYYY-MM-DD`, optional `&station=<id>` | `{generatedAt, days: [{date, stations: [doc]}]}`: each station's daily telemetry, `_fleet/telemetry/<date>/<id>.json.gz` (power by the minute, every take's frame-gap summary). The `.json.gz` suffix keeps these out of `/stations`. Cached 2 min. |
 
 Answers are cached at the edge for 20 seconds, so a room full of open
 dashboards costs S3 one list and one read per station every 20 seconds. Up to

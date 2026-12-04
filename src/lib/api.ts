@@ -158,6 +158,7 @@ async function loadSnapshotMeta() {
 // ---------- Postprocessing instance status ----------
 
 import type { InstancesSnapshot } from "./instances";
+import type { TelemetryResponse } from "./telemetry";
 import type { StationsSnapshot } from "./stations";
 import type { Registry } from "./registry";
 
@@ -249,6 +250,19 @@ export const api = {
       );
       if (!res.ok) return null;
       return (await res.json()) as StationsSnapshot;
+    } catch {
+      return null;
+    }
+  },
+
+  /** Stations' daily telemetry (power by the minute, frame gaps per take),
+   *  from the stations Worker; null when it is not configured or fails. */
+  telemetry: async (days = 1): Promise<TelemetryResponse | null> => {
+    if (!STATIONS_ENDPOINT) return null;
+    try {
+      const res = await fetch(`${STATIONS_ENDPOINT}/telemetry?days=${days}`, { cache: "no-store" });
+      if (!res.ok) return null;
+      return (await res.json()) as TelemetryResponse;
     } catch {
       return null;
     }

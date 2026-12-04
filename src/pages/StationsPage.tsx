@@ -38,6 +38,7 @@ import {
   Zap,
 } from "lucide-react";
 import { BarRows, BatteryMeter, Donut } from "../components/StationCharts";
+import { StationTelemetry } from "../components/StationTelemetry";
 import { useRegistryAuth } from "../components/admin/RegistryAuthBar";
 import { useRegistry } from "../hooks/useRegistry";
 import { useStations } from "../hooks/useStations";
@@ -198,6 +199,8 @@ export function StationsPage() {
           />
         ))}
       </div>
+
+      <StationTelemetry names={Object.fromEntries(stations.map((s) => [s.stationId, stationLabel(s)]))} />
     </div>
   );
 }
