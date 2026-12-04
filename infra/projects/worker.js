@@ -245,6 +245,7 @@ async function refreshProjects(env, nowMs = Date.now()) {
     const res = await s3Fetch({ ...creds(env), bucket: env.RAW_BUCKET }, { key: env.REGISTRY_KEY || "_registry/registry.json" });
     const doc = JSON.parse(await res.text());
     registryCache.projects = projectsFromRegistry(doc.projects);
+    registryCache.operators = (doc.operators || []).map((o) => ({ id: o.id, name: o.name, code: o.code, site: o.site, state: o.state, stationIds: o.stationIds || [] }));
   } catch {
     /* keep the last good list */
   }
@@ -305,6 +306,8 @@ export async function caller(request, env, nowMs = Date.now()) {
     // none. Tokens minted before roles existed were all admins.
     if (!t.role || t.role === "dev" || t.role === "lead") return { who: t.sub, admin: true, projects: all };
     if (t.role === "client") return { who: t.sub, admin: false, projects: clientProjects(t.projects, all, sameAccess(env)) };
+    // An operator opens no project; only their own performance (/stats/me).
+    if (t.role === "operator") return { who: t.sub, admin: false, projects: [], operator: t.op || null };
     return null;
   }
   if (env.CLIENT_TOKEN_SECRET === env.SESSION_SECRET) return null;
@@ -465,6 +468,173 @@ async function freshCardEntries(env, project, index) {
     }),
   );
   return out.filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// Performance: the per-take ledger (projects/_ops/takes/<YYYY-MM>.json)
+// ---------------------------------------------------------------------------
+//
+// One compact fact per take, grouped by month (scripts/take_ledger.py did the
+// backfill from metadata.json). Every /stats call also folds in the take cards
+// of the last LEDGER_DAYS days of every project, so the ledger keeps itself
+// current without a scheduler.
+
+const LEDGER_DAYS = 3;
+const LEDGER_FETCH_MAX = 20;
+const STATS_MAX_DAYS = 92;
+
+/** A take card as a ledger fact. Pure, for the self-test. */
+export function cardFact(c, etag) {
+  if (!c || !c.takeId || !c.startedAt) return null;
+  const checks = c.checks || [];
+  const op = c.operator || {};
+  const cal = c.calibration || {};
+  const a = c.audio || {};
+  return {
+    id: c.takeId,
+    src: "card",
+    etag: etag || null,
+    station: c.station != null ? String(c.station) : null,
+    operatorId: op.id || null,
+    operatorCode: op.code || null,
+    operatorName: op.name || null,
+    site: c.site || null,
+    project: c.project || null,
+    projectVersion: c.projectVersion ?? null,
+    task: c.task?.name || null,
+    startedAt: c.startedAt,
+    durationSec: c.durationSec ?? null,
+    verdict: c.verdict || null,
+    failed: checks.filter((k) => k.status === "fail").map((k) => k.id),
+    warned: checks.filter((k) => k.status === "warn").map((k) => k.id),
+    audio: { enabled: a.enabled ?? null, required: a.required ?? null, recorded: a.recorded ?? null, ok: a.ok ?? null },
+    calibrationAgeH: cal.ageH ?? null,
+    exposureVerdict: cal.exposureVerdict ?? null,
+    hands: c.hands || null,
+    upload: c.upload || null,
+  };
+}
+
+/** The months a date range touches. Pure, for the self-test. */
+export function monthsBetween(from, to) {
+  const out = [];
+  let [y, m] = from.slice(0, 7).split("-").map(Number);
+  const [ty, tm] = to.slice(0, 7).split("-").map(Number);
+  while (y < ty || (y === ty && m <= tm)) {
+    out.push(`${y}-${String(m).padStart(2, "0")}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return out;
+}
+
+async function readLedger(env, month) {
+  const { url: u, headers } = await signGet({ ...creds(env), key: `projects/_ops/takes/${month}.json` });
+  const res = await fetch(u, { headers });
+  if (res.status === 404 || res.status === 403) return { doc: { v: 1, month, takes: {} }, etag: null };
+  if (!res.ok) throw new Error(`could not read the take ledger (${res.status})`);
+  return { doc: await res.json(), etag: res.headers.get("etag") };
+}
+
+/** New or changed take cards of the last few days, as ledger facts. */
+async function freshCardFacts(env, ledger) {
+  if (!env.RAW_BUCKET) return [];
+  const known = new Map();
+  for (const { doc } of Object.values(ledger)) for (const f of Object.values(doc.takes || {})) if (f.src === "card") known.set(f.id, f.etag);
+  const ids = Object.keys(registryCache.projects || {}).filter((id) => registryCache.projects[id].state !== "closed");
+  const c = { ...creds(env), bucket: env.RAW_BUCKET };
+  const lists = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const days = await listObjects(c, `p/${id}/`, "/", 1);
+        const dates = days.prefixes.map((p) => p.slice(`p/${id}/`.length, -1)).filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).sort().slice(-LEDGER_DAYS);
+        const l = await Promise.all(dates.map((d) => listObjects(c, `p/${id}/${d}/`, null, 2)));
+        return l.flatMap((x) => x.objects).filter((o) => o.key.endsWith("/take.json"));
+      } catch {
+        return [];
+      }
+    }),
+  );
+  const todo = lists
+    .flat()
+    .filter((o) => known.get(o.key.split("/").slice(-2, -1)[0]) !== o.etag)
+    .sort((a, b) => b.modified.localeCompare(a.modified))
+    .slice(0, LEDGER_FETCH_MAX);
+  const out = await Promise.all(
+    todo.map(async (o) => {
+      try {
+        return cardFact(await (await s3Fetch(c, { key: o.key })).json(), o.etag);
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return out.filter(Boolean);
+}
+
+/** Shift log-ins and log-outs in a month (_shifts/<YYYY-MM>/), or [] where the key may not read them. */
+async function readShifts(env, month) {
+  if (!env.RAW_BUCKET) return [];
+  const c = { ...creds(env), bucket: env.RAW_BUCKET };
+  try {
+    const l = await listObjects(c, `_shifts/${month}/`, null, 2);
+    const docs = await Promise.all(
+      l.objects.slice(-200).map(async (o) => {
+        try {
+          return await (await s3Fetch(c, { key: o.key })).json();
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return docs.filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function stats(env, ctx, who, from, to, onlyOperator) {
+  const months = monthsBetween(from, to);
+  const ledger = {};
+  await Promise.all(months.map(async (m) => (ledger[m] = await readLedger(env, m))));
+  // Fold in the newest cards (and write them back in the background).
+  const fresh = await freshCardFacts(env, ledger);
+  const touched = new Map();
+  for (const f of fresh) {
+    const m = f.startedAt.slice(0, 7);
+    if (!ledger[m]) continue;
+    ledger[m].doc.takes = { ...(ledger[m].doc.takes || {}), [f.id]: f };
+    touched.set(m, true);
+  }
+  if (touched.size && deletesConfigured(env) && ctx?.waitUntil) {
+    for (const m of touched.keys()) {
+      const { doc, etag } = ledger[m];
+      ctx.waitUntil(
+        putJson(deleteCreds(env, env.PROJECTS_BUCKET), `projects/_ops/takes/${m}.json`, { ...doc, updatedAt: new Date().toISOString() }, {
+          "cache-control": "no-cache",
+          ...(etag ? { "if-match": etag } : { "if-none-match": "*" }),
+        }).catch(() => null),
+      );
+    }
+  }
+  const end = `${to}T23:59:59.999Z`;
+  let takes = Object.values(ledger)
+    .flatMap(({ doc }) => Object.values(doc.takes || {}))
+    .filter((f) => f.startedAt >= from && f.startedAt <= end);
+  let operators = registryCache.operators || [];
+  if (onlyOperator) {
+    const me = operators.find((o) => o.id === onlyOperator);
+    takes = takes.filter((f) => f.operatorId === onlyOperator || (!f.operatorId && me && f.operatorName === me.name));
+    operators = me ? [me] : [];
+  }
+  const shifts = (await Promise.all(months.map((m) => readShifts(env, m))))
+    .flat()
+    .filter((e) => e.at >= from && e.at <= end && (!onlyOperator || e.operatorId === onlyOperator));
+  takes.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  return { from, to, generatedAt: new Date().toISOString(), takes, shifts, operators, projects: Object.values(registryCache.projects || {}).map((p) => ({ id: p.id, name: p.name, rules: p.rules || {} })) };
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +975,25 @@ export default {
       await refreshProjects(env);
       const who = await caller(request, env);
       if (!who) return json({ error: "unauthorized" }, 401);
+
+      // Performance: the team sees everyone (optionally one person), an
+      // operator only themselves.
+      if ((path === "/stats" || path === "/stats/me") && request.method === "GET") {
+        const today = new Date().toISOString().slice(0, 10);
+        const to = /^\d{4}-\d\d-\d\d$/.test(url.searchParams.get("to") || "") ? url.searchParams.get("to") : today;
+        const dflt = new Date(Date.parse(to) - 13 * 86400000).toISOString().slice(0, 10);
+        const from = /^\d{4}-\d\d-\d\d$/.test(url.searchParams.get("from") || "") ? url.searchParams.get("from") : dflt;
+        if (from > to || Date.parse(to) - Date.parse(from) > STATS_MAX_DAYS * 86400000) return json({ error: `a range of at most ${STATS_MAX_DAYS} days` }, 400);
+        let only = null;
+        if (path === "/stats/me" || !who.admin) {
+          if (!who.operator) return json({ error: "this account is not linked to a person in Staff" }, 403);
+          only = who.operator;
+        } else if (url.searchParams.get("op")) {
+          only = url.searchParams.get("op");
+        }
+        if (!configured) return json({ error: "ego-projects is not configured" }, 500);
+        return json(await stats(env, ctx, who, from, to, only));
+      }
 
       if (path === "/projects" && request.method === "GET") {
         const all = projects(env);

@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, projectsFromRegistry, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, projectsFromRegistry, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -72,7 +72,7 @@ const req = (path, init = {}, token) =>
   const acct = await caller(asReq(await mint({ sub: "wirestock", role: "client", projects: ["wirestock"], exp: now() + 60 }, SESSION_SECRET)), env);
   check(acct && !acct.admin && acct.projects.join() === "wirestock,wirestock-my", "a client account sees its own projects, Wirestock MY with Wirestock");
   const op = await caller(asReq(await mint({ sub: "op-001", role: "operator", exp: now() + 60 }, SESSION_SECRET)), env);
-  check(op === null, "an operator account opens no project");
+  check(op && !op.admin && op.projects.length === 0, "an operator account opens no project (only its own stats)");
   const sgrant = await mint({ kind: "grant", p: "wirestock", sub: "x", exp: now() + 60 }, SESSION_SECRET);
   check((await caller(asReq(sgrant), env)) === null, "a grant is never a sign-in, whatever secret signed it");
   const same = { ...env, CLIENT_TOKEN_SECRET: SESSION_SECRET };
@@ -169,6 +169,16 @@ const req = (path, init = {}, token) =>
   const v = viewIndex({ clips: [e, { clip_id: "pub", source: "wirestock" }] }, null, false);
   check(v.clips.length === 1 && v.clips[0].clip_id === "pub", "without a delivery list a client never sees station takes");
   check(!("hands" in viewIndex({ clips: [done] }, [done.clip_id], false).clips[0]), "card internals hidden from clients");
+}
+
+// ---- performance ledger ----
+{
+  check(monthsBetween("2026-11-20", "2027-01-05").join() === "2026-11,2026-12,2027-01", "months across a year end");
+  check(monthsBetween("2026-12-01", "2026-12-31").join() === "2026-12", "one month");
+  const f = cardFact({ takeId: "R04-X", startedAt: "2026-12-03T10:00:00Z", station: 4, operator: { id: "op-7", name: "Ana" },
+    checks: [{ id: "a", status: "fail" }, { id: "b", status: "warn" }, { id: "c", status: "pass" }], verdict: "fail", calibration: { ageH: 3 } }, "e1");
+  check(f.station === "4" && f.failed.join() === "a" && f.warned.join() === "b" && f.calibrationAgeH === 3 && f.etag === "e1", "a card as a ledger fact");
+  check(cardFact({ takeId: "x" }) === null, "no start, no fact");
 }
 
 // ---- routes ----
