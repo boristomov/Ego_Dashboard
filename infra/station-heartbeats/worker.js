@@ -191,7 +191,8 @@ async function listTelemetry(env, date) {
   for (const m of body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
     const key = xmlField(m[1], "Key");
     const size = Number(xmlField(m[1], "Size") || 0);
-    if (key && key.endsWith(".json.gz") && size <= MAX_TELEMETRY_BYTES) keys.push(key);
+    // Only the station documents directly under the date (nothing nested).
+    if (key && key.endsWith(".json.gz") && !key.slice(prefix.length).includes("/") && size <= MAX_TELEMETRY_BYTES) keys.push(key);
   }
   return keys;
 }
@@ -227,6 +228,20 @@ async function collectTelemetry(env, dates, station) {
   return doc;
 }
 
+// One take's timeline (EgoRec gap_report.chart): both machines' 1 Hz samples on
+// the take's axis, its frame gaps and the busiest processes at each gap.
+// GET /telemetry/take?key=_fleet/takes/<date>/<station>/<take>.json.gz, the key
+// the daily document's take entry gives as "timeline". Written once per take.
+const TAKE_KEY_RE = /^_fleet\/takes\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]{1,80}\/[A-Za-z0-9_.-]{1,120}\.json\.gz$/;
+const TAKE_CACHE_SECONDS = 3600;
+
+/** The key, if it names a take timeline and nothing else. Exported for the self-test. */
+export function takeTimelineKey(key) {
+  const k = String(key || "");
+  if (!TAKE_KEY_RE.test(k) || k.includes("..")) return null;
+  return k;
+}
+
 function telemetryDates(url) {
   const date = url.searchParams.get("date");
   if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) return [date];
@@ -259,6 +274,28 @@ export default {
     );
     if (url.pathname === "/health") {
       return json({ ok: configured, bucket: env.FLEET_BUCKET || null, region: env.AWS_REGION || null });
+    }
+    if (url.pathname === "/telemetry/take") {
+      if (!configured) return json({ error: "ego-stations is not configured" }, 500);
+      const key = takeTimelineKey(url.searchParams.get("key"));
+      if (!key) return json({ error: "bad key" }, 400);
+      const tKey = new Request(`${url.origin}/telemetry/take?key=${encodeURIComponent(key)}`);
+      const tHit = await caches.default.match(tKey);
+      if (tHit) return tHit;
+      try {
+        const r = await s3Get(env, key);
+        if (r.status === 404 || r.status === 403) return json({ error: "no timeline for this take" }, 404, { "Cache-Control": "no-store" });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const text = await r.text();
+        if (text.length > MAX_TELEMETRY_BYTES) throw new Error("timeline too large");
+        const res = new Response(text, {
+          headers: { ...cors, "content-type": "application/json", "Cache-Control": `public, max-age=${TAKE_CACHE_SECONDS}` },
+        });
+        ctx.waitUntil(caches.default.put(tKey, res.clone()));
+        return res;
+      } catch (err) {
+        return json({ error: `Could not read the take timeline: ${err.message}` }, 502, { "Cache-Control": "no-store" });
+      }
     }
     if (url.pathname === "/telemetry") {
       if (!configured) return json({ error: "ego-stations is not configured" }, 500);

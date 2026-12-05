@@ -158,7 +158,7 @@ async function loadSnapshotMeta() {
 // ---------- Postprocessing instance status ----------
 
 import type { InstancesSnapshot } from "./instances";
-import type { TelemetryResponse } from "./telemetry";
+import type { TakeChart, TelemetryResponse } from "./telemetry";
 import type { StationsSnapshot } from "./stations";
 import type { Registry } from "./registry";
 
@@ -266,6 +266,16 @@ export const api = {
     } catch {
       return null;
     }
+  },
+
+  /** One take's joined timeline (both machines, its frame gaps), by the key its
+   *  telemetry entry gives; null when it is not there. */
+  takeTimeline: async (key: string): Promise<TakeChart | null> => {
+    if (!STATIONS_ENDPOINT) return null;
+    const res = await fetch(`${STATIONS_ENDPOINT}/telemetry/take?key=${encodeURIComponent(key)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`timeline ${res.status}`);
+    return (await res.json()) as TakeChart;
   },
 
   health: async (): Promise<HealthResponse> => {

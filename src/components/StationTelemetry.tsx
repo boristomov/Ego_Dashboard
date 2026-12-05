@@ -3,8 +3,9 @@
  * telemetry document (see lib/telemetry.ts). Lives under the station tiles on
  * the Stations page.
  */
-import { useEffect, useMemo, useState } from "react";
-import { Activity, Loader2, Zap } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { Activity, ChevronDown, ChevronRight, Loader2, Zap } from "lucide-react";
+import { TakeTimeline } from "./TakeTimeline";
 import { api } from "../lib/api";
 import {
   featureLifts,
@@ -129,6 +130,7 @@ function StationPower({ docs }: { docs: TelemetryDoc[] }) {
 }
 
 function GapTakes({ takes }: { takes: TelemetryTake[] }) {
+  const [open, setOpen] = useState<string | null>(null);
   if (!takes.length) return <p className="text-xs text-text-dim">No takes with a gap report yet.</p>;
   return (
     <div className="overflow-x-auto">
@@ -144,15 +146,26 @@ function GapTakes({ takes }: { takes: TelemetryTake[] }) {
             <th className="py-1 pr-3 font-normal">Hottest</th>
             <th className="py-1 pr-3 font-normal">CPU p95</th>
             <th className="py-1 pr-3 font-normal">Disk</th>
+            <th className="py-1 pr-3 font-normal">LattePanda CPU p95</th>
           </tr>
         </thead>
         <tbody>
           {takes.map((t) => {
             const p = t.perf;
             const bad = (p.missingPct || 0) >= 0.5;
+            const isOpen = open === t.dir && !!t.timeline;
+            const when = t.at ? new Date(t.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : t.dir;
             return (
-              <tr key={t.dir} className="border-t border-border/60">
-                <td className="py-1 pr-3 text-text-muted">{t.at ? new Date(t.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : t.dir}</td>
+              <Fragment key={t.dir}>
+              <tr className="border-t border-border/60">
+                <td className="py-1 pr-3 text-text-muted">
+                  {t.timeline ? (
+                    <button type="button" onClick={() => setOpen(isOpen ? null : t.dir)} aria-expanded={isOpen}
+                      className="flex items-center gap-1 text-accent-cyan hover:underline" title="Open this take's timeline: both machines around every gap">
+                      {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{when}
+                    </button>
+                  ) : when}
+                </td>
                 <td className="py-1 pr-3">{!t.durationSec ? "—" : t.durationSec < 60 ? `${Math.round(t.durationSec)} s` : `${Math.round(t.durationSec / 60)} min`}</td>
                 <td className={`py-1 pr-3 ${bad ? "text-red-300" : ""}`}>{p.missing} ({fmt(p.missingPct, 2, "%")})</td>
                 <td className="py-1 pr-3">{p.gaps.oneFrame} / {p.gaps.over40ms} / {fmt(p.gaps.maxMs, 0, " ms")}</td>
@@ -161,7 +174,16 @@ function GapTakes({ takes }: { takes: TelemetryTake[] }) {
                 <td className="py-1 pr-3">{fmt(p.tempMax, 0, "°C")}{p.throttledSeconds ? ` · capped ${p.throttledSeconds}s` : ""}</td>
                 <td className="py-1 pr-3">{fmt(p.cpuAvgP95, 0, "%")} / {fmt(p.cpuMaxP95, 0, "%")}</td>
                 <td className="py-1 pr-3">{fmt(p.diskWMBs, 0, " MB/s")}</td>
+                <td className="py-1 pr-3">{p.peer ? `${fmt(p.peer.cpuAvgP95, 0, "%")} / ${fmt(p.peer.cpuMaxP95, 0, "%")}` : "—"}</td>
               </tr>
+              {isOpen && (
+                <tr>
+                  <td colSpan={10} className="pb-3 pt-1">
+                    <TakeTimeline timelineKey={t.timeline!} />
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             );
           })}
         </tbody>

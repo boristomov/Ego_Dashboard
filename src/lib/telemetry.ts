@@ -36,6 +36,48 @@ export type GapSummary = {
   dirtyMaxMB: number | null;
   uploadKBs: number | null;
   powerW: number | null;
+  /** The operator device's side of the take (recorder 2026-12 and later). */
+  peer?: PeerSummary;
+};
+
+export type PeerSummary = {
+  sampledSeconds: number;
+  aligned: boolean;
+  cpuAvgP95: number | null;
+  cpuMaxP95: number | null;
+  gpuP95: number | null;
+  tempMax: number | null;
+  powerW: number | null;
+  handHz: number | null;
+  handMsP95: number | null;
+  groups: Record<string, number | null>;
+  clock?: { offsetMs: number; rttMs: number; spreadMs: number; readings: number };
+};
+
+type Col = (number | null)[];
+
+/** One take's timeline (EgoRec gap_report.chart), from GET /telemetry/take. */
+export type TakeChart = {
+  v: number;
+  station: string;
+  take: string;
+  at: string | null;
+  durationSec: number | null;
+  fps: number | null;
+  summary: GapSummary | null;
+  gaps: [number, number, number][]; // t s, ms, frames missing
+  drops: [number, string, number][]; // t s, eye, frames
+  zed: ({ x: number[]; rec: number[] } & Record<string, Col>) | null;
+  lp: ({ x: number[] } & Record<string, Col>) | null;
+  atGaps: {
+    t: number;
+    ms: number;
+    zed: [string, number][] | null;
+    zedThreads: [string, number][] | null;
+    lp: [string, number][] | null;
+    hand: { hz?: number; ms?: number; pace?: number; dg?: string; view?: string } | null;
+  }[];
+  clock: PeerSummary["clock"] | null;
 };
 
 export type TelemetryTake = {
@@ -44,6 +86,7 @@ export type TelemetryTake = {
   durationSec: number | null;
   perf: GapSummary;
   corr: Record<string, [number, number, number, number]>; // sum gap, n gap, sum other, n other
+  timeline?: string; // _fleet/takes/... key of its TakeChart
 };
 
 export type TelemetryDoc = {
@@ -96,6 +139,21 @@ export const FEATURE_LABELS: Record<string, string> = {
   proc_x264: "x264 / GStreamer CPU (%)",
   proc_ssh: "ssh (remote encode) CPU (%)",
   powerW: "Jetson power (W)",
+  lp_cpuAvg: "LattePanda CPU, all cores (%)",
+  lp_cpuMax: "LattePanda busiest core (%)",
+  lp_gpu: "LattePanda iGPU (%)",
+  lp_tempMax: "LattePanda hottest sensor (°C)",
+  lp_cpuMHzMin: "LattePanda slowest core clock (MHz)",
+  lp_memAvailMB: "LattePanda memory free (MB)",
+  lp_powerW: "LattePanda CPU package (W)",
+  lp_handHz: "Hand tracking looks per second",
+  lp_handMs: "Hand tracking time per look (ms)",
+  lp_voiceOn: "Voice search listening (share of s)",
+  lp_kiosk: "Kiosk browser CPU (%)",
+  lp_ui: "UI server CPU (%)",
+  lp_receiver: "Receiver CPU (%)",
+  lp_audio: "Microphone service CPU (%)",
+  lp_voice: "Voice search CPU (%)",
 };
 
 export type FeatureLift = { feature: string; label: string; gap: number; other: number; ratio: number; nGap: number };
