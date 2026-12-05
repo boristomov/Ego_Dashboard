@@ -1767,8 +1767,13 @@ export default {
         const nowIso = new Date().toISOString();
         const item = buildFeedbackItem(body, registry, who, nowIso, feedbackId());
         if (item.image) {
-          const head = await s3Fetch({ method: "HEAD", ...s3Config(env, item.image) });
-          if (!head.ok) return json({ error: "the image was not stored; upload it again" }, 400, cors);
+          // A plain GET, not HEAD: HEAD from the deployed Worker failed for
+          // images that were stored (2026-12-05), while GET is what every other
+          // read here uses. The image is small (FEEDBACK_MAX_IMAGE_BYTES).
+          const got = await s3Fetch({ method: "GET", ...s3Config(env, item.image) });
+          if (got.status === 404) return json({ error: "the image was not stored; upload it again" }, 400, cors);
+          if (!got.ok) return json({ error: `could not check the image (S3 ${got.status})` }, 502, cors);
+          await got.arrayBuffer();
         }
         await casFeedback(env, (doc) => ({ next: applyFeedbackAdd(doc, item, nowIso), result: null }));
         return json({ ok: true, item }, 201, cors);
