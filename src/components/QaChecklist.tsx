@@ -15,7 +15,8 @@ const LABEL: Record<string, string> = {
   task_in_project: "Task belongs to the project",
   hands_in_frame: "Hands in frame",
   hand_speed: "Hand speed",
-  exposure_calibration: "Exposure calibration",
+  exposure_calibration: "Setup wizard (exposure)",
+  dark_footage: "Dark footage (share of the take)",
   calibration_age: "Calibration age",
   clip_duration: "Length",
   resolution: "Resolution",
@@ -50,6 +51,7 @@ const GROUPS: { name: string; ids: (id: string) => boolean }[] = [
       [
         "clip_duration", "resolution", "frame_rate", "video_timestamps_increasing", "dropped_frames_left",
         "dropped_frames_right", "longest_gap_left", "longest_gap_right", "recorder_report", "exposure_brightness",
+        "dark_footage",
       ].includes(id) || id.startsWith("delivered_frames_"),
   },
   {
@@ -127,7 +129,10 @@ export function QaStrip({ checks, durationSec }: { checks: ProjectCheck[] | unde
   const drops = worst(checks, ["dropped_frames_left", "dropped_frames_right"]);
   const gap = worst(checks, ["longest_gap_left", "longest_gap_right"]);
   const len = worst(checks, ["clip_duration"]);
-  const light = worst(checks, ["exposure_brightness"]);
+  // Tone from both: the mean can pass while most of the take is dark.
+  const light = worst(checks, ["exposure_brightness", "dark_footage"]);
+  const mean = worst(checks, ["exposure_brightness"]);
+  const dark = worst(checks, ["dark_footage"]);
   const imu = worst(checks, ["imu_samples"]);
   const steady = worst(checks, ["camera_stability"]);
   const chips: { label: string; value: string; tone: Tone; title: string }[] = [
@@ -139,7 +144,14 @@ export function QaStrip({ checks, durationSec }: { checks: ProjectCheck[] | unde
       tone: len.tone,
       title: len.limit ?? "60-1200 s",
     },
-    { label: "Light", value: light.value == null ? "?" : String(Math.round(light.value)), tone: light.tone, title: `Mean brightness, ${light.limit ?? "40-225 of 255"}` },
+    {
+      label: "Light",
+      value: mean.value == null ? "?" : String(Math.round(mean.value)),
+      tone: light.tone,
+      title:
+        `Brightness, hands-weighted, ${mean.limit ?? "40-225 of 255"}` +
+        (dark.value == null ? "" : `; ${Math.round(dark.value)} % of the take too dark (${dark.limit ?? "<= 10 %"})`),
+    },
     { label: "IMU", value: imu.value == null ? "?" : `${Math.round(imu.value * 100)}%`, tone: imu.tone, title: imu.limit ?? ">= 90 % of 200 Hz" },
     { label: "Steady", value: steady.value == null ? "?" : `${steady.value.toFixed(1)}%`, tone: steady.tone, title: `Frames with fast head motion, ${steady.limit ?? "<= 15 %"}` },
   ].filter((c) => c.tone !== "none" || c.value !== "?");
