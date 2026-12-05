@@ -7,7 +7,8 @@
 // standing at this page needs to see.
 
 import { useState } from "react";
-import { Loader2, Lock, LockOpen, Monitor, Plus, User, X } from "lucide-react";
+import { Loader2, Lock, LockOpen, Monitor, Plus, Search, User, X } from "lucide-react";
+import { taskTags } from "./TaskFilters";
 import {
   activeAssignments,
   assignmentFor,
@@ -23,6 +24,14 @@ import {
   type StationHeartbeat,
 } from "../../lib/stations";
 import { deleteRecord, saveRecord } from "../../lib/registryApi";
+
+type Show = "all" | "assigned" | "free" | "locked";
+const SHOWS: [Show, string][] = [
+  ["all", "All"],
+  ["assigned", "Has a task"],
+  ["free", "No task"],
+  ["locked", "Locked"],
+];
 
 type Props = {
   registry: Registry;
@@ -46,6 +55,36 @@ export function AssignmentsBoard({ registry, stations, referenceMs, canEdit, onA
   for (const [n, s] of byStation) {
     if (s.shift?.operatorId && stationStatus(s, referenceMs) !== "offline") onStation.set(s.shift.operatorId, n);
   }
+  // Filters: a search over station, person and task, what is assigned, and site.
+  const [query, setQuery] = useState("");
+  const [show, setShow] = useState<Show>("all");
+  const [site, setSite] = useState<string | null>(null);
+  const taskText = (a: Assignment | null | undefined) => {
+    if (!a) return "";
+    const t = a.taskId ? registry.tasks.find((x) => x.id === a.taskId) : undefined;
+    const p = a.projectId ? (registry.projects || []).find((x) => x.id === a.projectId) : undefined;
+    return [t?.name, t?.headline, ...(t ? taskTags(t) : []), p?.name].filter(Boolean).join(" ");
+  };
+  const keep = (text: string, a: Assignment | null | undefined) => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const h = `${text} ${taskText(a)}`.toLowerCase();
+    if (!words.every((w) => h.includes(w))) return false;
+    if (show === "assigned") return !!a;
+    if (show === "free") return !a;
+    if (show === "locked") return !!a?.locked;
+    return true;
+  };
+  const shownNumbers = numbers.filter((n) => {
+    const st = byStation.get(n);
+    const who = st?.shift?.operatorName || "";
+    return keep(`station ${n} ${who}`, assignmentFor(registry, { kind: "station", station: n }));
+  });
+  const sites = [...new Set(people.map((o) => o.site).filter(Boolean))].sort() as string[];
+  const shownPeople = people.filter(
+    (o) => (!site || o.site === site) && keep(`${o.name} ${o.code} ${o.site}`, assignmentFor(registry, { kind: "operator", operatorId: o.id })),
+  );
+  const filtered = !!(query || show !== "all" || site);
+
   const history = (registry.assignments || [])
     .filter((a) => a.state === "retired")
     .sort((a, b) => (b.provenance?.updatedAt || "").localeCompare(a.provenance?.updatedAt || ""))
@@ -53,15 +92,69 @@ export function AssignmentsBoard({ registry, stations, referenceMs, canEdit, onA
 
   return (
     <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-2 rounded-xl border border-border bg-panel/60 p-3">
+        <div className="relative">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-dim" />
+          <input
+            className="input-base !pl-9"
+            placeholder="Search a station number, a person, or a task or category"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-sm">
+          {SHOWS.map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setShow(k)}
+              className={`rounded-full border px-2.5 py-1 transition ${
+                show === k ? "border-accent/60 bg-accent/15 text-text" : "border-border bg-input text-text-muted hover:text-text"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          {sites.length > 1 && (
+            <select className="input-base ml-2 !w-auto !py-1" value={site || ""} onChange={(e) => setSite(e.target.value || null)}>
+              <option value="">People at any site</option>
+              {sites.map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+            </select>
+          )}
+          <span className="ml-auto text-text-dim">
+            {shownNumbers.length} of {numbers.length} stations · {shownPeople.length} of {people.length} people
+            {filtered && (
+              <button
+                type="button"
+                className="ml-2 text-accent hover:underline"
+                onClick={() => {
+                  setQuery("");
+                  setShow("all");
+                  setSite(null);
+                }}
+              >
+                Clear filters
+              </button>
+            )}
+          </span>
+        </div>
+      </div>
+
       <section>
         <SectionHead
           icon={Monitor}
           title="Stations"
           body="A station task applies to whoever logs in there, and wins over a personal one."
         />
-        {numbers.length ? (
+        {numbers.length && !shownNumbers.length ? (
+          <EmptyLine text="No station matches these filters." />
+        ) : numbers.length ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {numbers.map((n) => (
+            {shownNumbers.map((n) => (
               <StationCard
                 key={n}
                 number={n}
@@ -85,9 +178,11 @@ export function AssignmentsBoard({ registry, stations, referenceMs, canEdit, onA
           title="People"
           body="A personal task follows someone to whichever station they log in to."
         />
-        {people.length ? (
+        {people.length && !shownPeople.length ? (
+          <EmptyLine text="No one matches these filters." />
+        ) : people.length ? (
           <div className="overflow-hidden rounded-xl border border-border bg-panel/60">
-            {people.map((o) => {
+            {shownPeople.map((o) => {
               const target: AssignmentTarget = { kind: "operator", operatorId: o.id };
               const a = assignmentFor(registry, target);
               const at = onStation.get(o.id);

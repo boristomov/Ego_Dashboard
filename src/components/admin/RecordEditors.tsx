@@ -7,6 +7,7 @@
 // slug field disables itself, the version bump is predicted before saving, and
 // delete offers retirement first.
 
+import { TaskPicker, allCategories } from "./TaskFilters";
 import { useMemo, useState } from "react";
 import {
   Boxes,
@@ -39,7 +40,6 @@ import {
   type ObjectRef,
   type Registry,
   type TaskDefinition,
-  type TaskTranslation,
 } from "../../lib/registry";
 import { deleteRecord, saveRecord, type RegistryKind } from "../../lib/registryApi";
 import { ObjectRefEditor } from "./ObjectRefEditor";
@@ -136,15 +136,15 @@ export function TaskEditor({
     objects: (existing?.objects ?? []) as ObjectRef[],
     environmentIds: existing?.environmentIds ?? [],
     sites: (existing?.sites ?? []) as string[],
+    tags: (existing?.tags ?? []) as string[],
     targetTakes: existing?.targetTakes,
     targetDurationSec: existing?.targetDurationSec ?? {},
     i18n: existing?.i18n ?? {},
     state: (existing?.state ?? "draft") as LifecycleState,
   }));
   const { saving, error, save, remove } = useSaver("task", onSaved, onClose);
-  const zh: TaskTranslation = d.i18n.zh ?? {};
-  const setZh = <K extends keyof TaskTranslation>(k: K, v: TaskTranslation[K]) =>
-    set("i18n", { ...d.i18n, zh: { ...zh, [k]: v } });
+  // English only here. Saved translations (i18n) are kept untouched; other
+  // languages will be produced by a model, not typed in this form.
 
   const version = nextTaskVersion(existing, d);
   const bumping = !!existing && version !== existing.version;
@@ -219,6 +219,17 @@ export function TaskEditor({
         </Field>
 
         <Field
+          label="Category"
+          hint="How the station's task picker and these lists group tasks. Pick one in use, or type a new one."
+        >
+          <CategoryPicker
+            values={d.tags}
+            known={allCategories(registry.tasks)}
+            onChange={(v) => set("tags", v)}
+          />
+        </Field>
+
+        <Field
           label="Description"
           hint="The detail behind the dropdown, read while preparing."
         >
@@ -256,28 +267,6 @@ export function TaskEditor({
             assets={registry.assets}
           />
         </Field>
-
-        <Section title="Chinese · 中文">
-          <Note>
-            Shown on the rig when its language is set to Chinese. Anything left
-            empty falls back to the English above.
-          </Note>
-          <Field label="Name" hint="Display only. Recordings are still filed under the English name.">
-            <Text value={zh.name ?? ""} onChange={(v) => setZh("name", v)} />
-          </Field>
-          <Field label="Headline">
-            <Text value={zh.headline ?? ""} onChange={(v) => setZh("headline", v)} />
-          </Field>
-          <Field label="Description">
-            <Area value={zh.description ?? ""} onChange={(v) => setZh("description", v)} rows={4} />
-          </Field>
-          <Field label="Steps">
-            <StringList values={zh.steps ?? []} ordered onChange={(v) => setZh("steps", v)} />
-          </Field>
-          <Field label="Pitfalls">
-            <StringList values={zh.pitfalls ?? []} onChange={(v) => setZh("pitfalls", v)} />
-          </Field>
-        </Section>
 
         <Section title="Where and how much">
           <Field label="Sites" hint="Empty means every site.">
@@ -574,11 +563,9 @@ export function AssignmentEditor({
   const [locked, setLocked] = useState(current?.locked ?? false);
   const [note, setNote] = useState("");
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
   const { saving, error, save } = useSaver("assignment", onSaved, onClose);
 
-  const shown = tasks.filter(
-    (t) => !query.trim() || `${t.name} ${t.headline}`.toLowerCase().includes(query.toLowerCase()),
-  );
   const stationOptions = [...new Set([...stations, target.kind === "station" ? target.station : ""])]
     .filter(Boolean)
     .sort((a, b) => Number(a) - Number(b));
@@ -660,34 +647,16 @@ export function AssignmentEditor({
         )}
 
         <Field label="Task" required>
-          {tasks.length > 6 && (
-            <input
-              className="input-base mb-2"
-              placeholder="Search tasks"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          )}
           {tasks.length ? (
-            <div className="grid max-h-72 gap-2 overflow-y-auto pr-1">
-              {shown.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTaskId(t.id)}
-                  className={`rounded-lg border px-3 py-2.5 text-left transition ${
-                    taskId === t.id
-                      ? "border-accent/60 bg-accent/15"
-                      : "border-border bg-input hover:border-accent/40"
-                  }`}
-                >
-                  <div className="text-sm font-semibold text-text">
-                    {t.name} <span className="font-normal text-text-dim">v{t.version}</span>
-                  </div>
-                  <div className="truncate text-sm text-text-muted">{t.headline}</div>
-                </button>
-              ))}
-            </div>
+            <TaskPicker
+              tasks={tasks}
+              value={taskId}
+              onChange={setTaskId}
+              query={query}
+              category={category}
+              onQuery={setQuery}
+              onCategory={setCategory}
+            />
           ) : (
             <Note kind="warn">No active tasks. Create one on the Tasks tab and set it to Active.</Note>
           )}
@@ -1231,3 +1200,54 @@ function PlacementRow({
   );
 }
 
+
+/** Categories of a task: chips for the ones in use, and a box for a new one. */
+function CategoryPicker({ values, known, onChange }: { values: string[]; known: string[]; onChange: (v: string[]) => void }) {
+  const [draft, setDraft] = useState("");
+  const all = [...new Set([...known, ...values])];
+  const toggle = (c: string) => onChange(values.includes(c) ? values.filter((x) => x !== c) : [...values, c]);
+  const add = () => {
+    const c = draft.trim().replace(/\s+/g, " ");
+    if (!c) return;
+    const same = all.find((x) => x.toLowerCase() === c.toLowerCase());
+    if (!values.includes(same || c)) onChange([...values, same || c]);
+    setDraft("");
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      {all.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {all.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => toggle(c)}
+              className={`rounded-full border px-2.5 py-1 text-sm transition ${
+                values.includes(c) ? "border-accent/60 bg-accent/15 text-text" : "border-border bg-input text-text-muted hover:text-text"
+              }`}
+            >
+              {c}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex gap-2">
+        <input
+          className="input-base"
+          placeholder="New category"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              add();
+            }
+          }}
+        />
+        <button type="button" className="btn" onClick={add} disabled={!draft.trim()}>
+          Add
+        </button>
+      </div>
+    </div>
+  );
+}

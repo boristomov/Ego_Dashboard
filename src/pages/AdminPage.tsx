@@ -1,3 +1,4 @@
+import { CategoryChips, TaskSearchAndCategories, filterTasks } from "../components/admin/TaskFilters";
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -329,6 +330,17 @@ function TasksTab({
   assetsById: Map<string, Asset3D>;
   onEdit?: (t: TaskDefinition) => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
+  const [states, setStates] = useState<LifecycleState[]>([]);
+  const [site, setSite] = useState<string | null>(null);
+  const shown = useMemo(() => filterTasks(tasks, { query, category, states, site }), [tasks, query, category, states, site]);
+  const sitesInUse = useMemo(() => [...new Set(tasks.flatMap((t) => t.sites || []))].sort(), [tasks]);
+  const counts = useMemo(() => {
+    const n: Partial<Record<LifecycleState, number>> = {};
+    for (const t of tasks) n[t.state] = (n[t.state] || 0) + 1;
+    return n;
+  }, [tasks]);
   if (!tasks.length) {
     return (
       <Empty
@@ -338,9 +350,61 @@ function TasksTab({
       />
     );
   }
+  const toggleState = (st: LifecycleState) => setStates((cur) => (cur.includes(st) ? cur.filter((x) => x !== st) : [...cur, st]));
+  const filtered = !!(query || category || states.length || site);
   return (
+    <div className="flex flex-col gap-3">
+      <Card>
+        <TaskSearchAndCategories tasks={tasks} query={query} category={category} onQuery={setQuery} onCategory={setCategory} />
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-sm">
+          <span className="mr-1 text-text-dim">State</span>
+          {(["active", "draft", "retired"] as LifecycleState[]).map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => toggleState(st)}
+              className={`rounded-full border px-2.5 py-1 capitalize transition ${
+                states.includes(st) ? "border-accent/60 bg-accent/15 text-text" : "border-border bg-input text-text-muted hover:text-text"
+              }`}
+            >
+              {st} <span className="text-text-dim">{counts[st] || 0}</span>
+            </button>
+          ))}
+          {sitesInUse.length > 0 && (
+            <>
+              <span className="ml-3 mr-1 text-text-dim">Site</span>
+              <select className="input-base !w-auto !py-1" value={site || ""} onChange={(e) => setSite(e.target.value || null)}>
+                <option value="">Any site</option>
+                {sitesInUse.map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          <span className="ml-auto text-text-dim">
+            {shown.length} of {tasks.length} tasks
+            {filtered && (
+              <button
+                type="button"
+                className="ml-2 text-accent hover:underline"
+                onClick={() => {
+                  setQuery("");
+                  setCategory(null);
+                  setStates([]);
+                  setSite(null);
+                }}
+              >
+                Clear filters
+              </button>
+            )}
+          </span>
+        </div>
+      </Card>
+      {!shown.length && <p className="px-1 text-sm text-text-dim">No task matches these filters.</p>}
     <div className="grid gap-3 xl:grid-cols-2">
-      {tasks.map((t) => {
+      {shown.map((t) => {
         const { ready, problems } = taskReadiness(t, assetsById);
         return (
           <Card key={t.id}>
@@ -358,7 +422,10 @@ function TasksTab({
                     v{t.version}
                   </span>
                 </div>
-                <code className="text-sm text-text-dim">{t.slug}</code>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <code className="text-sm text-text-dim">{t.slug}</code>
+                  <CategoryChips task={t} />
+                </div>
               </div>
               <div className="flex flex-shrink-0 items-center gap-1.5">
                 {!ready && (
@@ -409,6 +476,7 @@ function TasksTab({
           </Card>
         );
       })}
+    </div>
     </div>
   );
 }

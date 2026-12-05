@@ -268,6 +268,9 @@ export type TaskDefinition = {
   environmentIds?: string[];
   /** Sites where this task is being collected. Empty means anywhere. */
   sites?: (CollectionSite | string)[];
+  /** Categories ("Culinary work", "Car care"): how the station's task picker and
+   *  Data operations group the list. Cosmetic: editing them bumps no version. */
+  tags?: string[];
   /** Guidance, not enforcement: the rig warns rather than blocks. */
   targetDurationSec?: { min?: number; max?: number };
   /** How many good takes are wanted, for yield tracking. */
