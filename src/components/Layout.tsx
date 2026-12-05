@@ -28,6 +28,7 @@ import { useInstances } from "../hooks/useInstances";
 import { useAuth } from "../context/Auth";
 import { ROLE_LABEL } from "../lib/roles";
 import { SignInModal } from "./SignInModal";
+import { ViewAsBanner, ViewAsSwitch } from "./ViewAsSwitch";
 import { ARTIFACT_LEGEND, EXHIBIT_URL } from "../lib/artifacts";
 
 const TEAM_NAV = [
@@ -244,6 +245,7 @@ export function Layout() {
 
       {/* Content */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <ViewAsBanner />
         <header className="flex h-14 flex-shrink-0 items-center justify-between gap-2 border-b border-border bg-panel/40 px-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
@@ -264,6 +266,7 @@ export function Layout() {
             </span>
           </div>
           <div className="flex flex-shrink-0 items-center gap-2">
+            <ViewAsSwitch />
             {isTeam && (
               <>
                 <div

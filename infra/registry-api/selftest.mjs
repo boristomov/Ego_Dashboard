@@ -825,6 +825,18 @@ await checkAsync("feedback: routes store an image, an item, and merge station ac
     eq((await rr.json()).item.retractedBy, "lead1", "retracted by the caller");
     const after = await (await call("/feedback")).json();
     eq(after.items.find((i) => i.id === team.id).status, "retracted", "listed as retracted");
+
+    // A Dev's View as: read-only, and only a Dev's is honoured.
+    const dev = await mint({ sub: "boris", role: "dev", name: "Boris" });
+    const asOp = { "x-view-as": "role=operator&op=op-a" };
+    eq((await call("/feedback", { headers: asOp }, dev)).status, 403, "a Dev viewing as an operator cannot read the team's feedback");
+    eq((await call("/feedback", { headers: { "x-view-as": "role=lead" } }, dev)).status, 200, "a Dev viewing as a Lead can");
+    eq((await call("/feedback", { method: "POST", body: JSON.stringify({ scope: "team", message: "x" }), headers: { "x-view-as": "role=lead" } }, dev)).status, 403, "View as is read-only");
+    eq((await call("/feedback", { headers: { "x-view-as": "role=lead" } }, client)).status, 403, "a client cannot view as a Lead");
+    // /me hands back a fresh token when the account changed since sign-in.
+    put("_registry/accounts.json", { schemaVersion: 1, accounts: { boris: { id: "boris", login: "b@x", role: "dev", name: "Boris", operatorId: "op-z" } } });
+    const me = await (await call("/me", { headers: asOp }, dev)).json();
+    eq([me.role, typeof me.token], ["dev", "string"], "/me ignores View as and re-issues a token carrying the new Staff link");
   } finally {
     globalThis.fetch = realFetch;
   }

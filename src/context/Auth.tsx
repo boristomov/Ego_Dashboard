@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { can, isTeamRole, type Feature, type Role } from "../lib/roles";
+import { getViewAs, setViewAs as storeViewAs, type ViewAs } from "../lib/viewAs";
 
 // ---------------------------------------------------------------------------
 // Sign-in, server-side.
@@ -97,6 +98,12 @@ type AuthContextValue = {
   /** Adopt a session the Worker just issued (the setup page). */
   adopt: (account: AccountLike) => Promise<void>;
   signOut: () => void;
+  /** The signed-in account itself, whatever view is on. */
+  realSession: Session | null;
+  /** A Dev looking through another role's eyes (read-only), or null. */
+  viewAs: ViewAs | null;
+  /** Devs only: switch the view (null = yourself). Reloads into the new view. */
+  setViewAs: (v: ViewAs | null) => void;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -283,6 +290,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(() => {
     clearStoredSession();
+    storeViewAs(null);
     try {
       // Drop any vault-unlocked AWS credentials with the session.
       sessionStorage.removeItem("ego_admin_aws_v1");
@@ -305,6 +313,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (
           next.role !== cur.role ||
           next.name !== cur.name ||
+          (next.operatorId || null) !== (cur.operatorId || null) ||
           (next.projects || []).join() !== (cur.projects || []).join()
         ) {
           setSession(next);
@@ -399,6 +408,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { ok: false, error: "The sign-in service did not answer. Check the connection and try again." };
     }
     clearFailures(l);
+    storeViewAs(null);
     const next = sessionFrom(account, login.trim());
     setSession(next);
     await persistSession(next);
@@ -432,10 +442,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { ok: true };
   }, []);
 
+  const setViewAs = useCallback((v: ViewAs | null) => {
+    storeViewAs(v);
+    // Every page loads its data for the role it sees; start the new view clean.
+    window.location.hash = "#/";
+    window.location.reload();
+  }, []);
+
   const value = useMemo<AuthContextValue>(() => {
-    const role: Role = session?.role ?? "public";
+    // Only a Dev may look through another role's eyes; anyone else's stale view is ignored.
+    const view = session?.role === "dev" ? getViewAs() : null;
+    // A visitor has no session at all, exactly as when signed out.
+    const seen: Session | null =
+      session && view
+        ? view.role === "public"
+          ? null
+          : { ...session, role: view.role, name: view.name || session.name, operatorId: view.op ?? null, projects: view.projects ?? [] }
+        : session;
+    const role: Role = seen?.role ?? "public";
     return {
-      session,
+      session: seen,
+      realSession: session,
+      viewAs: view,
+      setViewAs,
       role,
       isTeam: isTeamRole(role),
       isAdmin: isTeamRole(role),
@@ -446,7 +475,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       adopt,
       signOut,
     };
-  }, [session, ready, signIn, adopt, signOut]);
+  }, [session, ready, signIn, adopt, signOut, setViewAs]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -330,7 +330,7 @@ export default {
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
       "Access-Control-Allow-Methods": "GET,OPTIONS",
-      "Access-Control-Allow-Headers": "authorization",
+      "Access-Control-Allow-Headers": "authorization,x-view-as",
       "Access-Control-Max-Age": "86400",
     };
     const json = (body, status = 200, extra = {}) =>
@@ -352,6 +352,9 @@ export default {
     const m = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
     const actor = m ? await verifyToken(m[1], env.SESSION_SECRET) : null;
     if (!actor) return json({ error: "unauthorized" }, 401);
+    // A Dev's "View as" a client, operator or visitor: Monitoring is not theirs.
+    const view = new URLSearchParams(request.headers.get("x-view-as") || "").get("role");
+    if (view && view !== "lead") return json({ error: "not available in this view" }, 403);
     if (!configured) return json({ error: "ego-monitor is not configured" }, 500);
 
     // The clip's bytes through the Worker, for the dashboard's feedback frame

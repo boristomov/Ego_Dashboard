@@ -7,6 +7,7 @@
 //
 // Like registryApi, this is inert with no endpoint configured.
 
+import { withView } from "./viewAs";
 import { RegistryApiError, registryToken, signOut } from "./registryApi";
 
 type ViteEnv = { env?: { VITE_MONITOR_ENDPOINT?: string } };
@@ -130,7 +131,7 @@ export async function fetchMonitorClips(minutes: number, limit = 24): Promise<Mo
   let res: Response;
   try {
     res = await fetch(`${ENDPOINT}/clips?minutes=${minutes}&limit=${limit}`, {
-      headers: { Authorization: `Bearer ${t}` },
+      headers: withView({ Authorization: `Bearer ${t}` }),
     });
   } catch (e) {
     throw new RegistryApiError(0, e instanceof Error ? e.message : "Monitoring endpoint unreachable");
@@ -240,7 +241,7 @@ export async function fetchClipBlobUrl(clipKey: string): Promise<string> {
   const t = registryToken();
   if (!t) throw new RegistryApiError(401, "Not signed in");
   const res = await fetch(`${ENDPOINT}/clipbytes?key=${encodeURIComponent(clipKey)}`, {
-    headers: { Authorization: `Bearer ${t}` },
+    headers: withView({ Authorization: `Bearer ${t}` }),
   });
   if (!res.ok) {
     if (res.status === 401) signOut();

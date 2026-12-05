@@ -18,6 +18,7 @@
 // adminVault salt, so the value sent over the wire can never be the key that
 // decrypts the vault.
 
+import { AS_YOURSELF, withView } from "./viewAs";
 import type { Registry } from "./registry";
 
 type ViteEnv = { env?: { VITE_REGISTRY_ENDPOINT?: string } };
@@ -87,9 +88,10 @@ async function req<T>(
   if (!ENDPOINT) {
     throw new RegistryApiError(0, "No registry endpoint configured");
   }
-  const headers: Record<string, string> = {
-    ...((init.headers as Record<string, string>) || {}),
-  };
+  // A Dev's View as rides along on everything but who-am-I and sign-in.
+  const plain = (init.headers as Record<string, string>) || {};
+  const headers: Record<string, string> = auth && path !== "/me" ? withView(plain) : { ...plain };
+  if (headers["x-view-as"] === "") delete headers["x-view-as"];
   if (auth) {
     const t = token();
     if (!t) throw new RegistryApiError(401, "Not signed in");
@@ -201,12 +203,17 @@ export async function setupPassword(login: string, code: string, password: strin
 }
 
 /** The signed-in account, fresh from the store (role changes and disabling apply at once). */
-export function fetchMe(): Promise<Account> {
-  return req<Account>("/me");
+export async function fetchMe(): Promise<Account> {
+  // When the account changed since sign-in (a role, a Staff link) the Worker
+  // hands back a token that carries it.
+  const a = await req<Account & { token?: string }>("/me");
+  if (a.token) keepToken(a.token);
+  const { token: _t, ...account } = a;
+  return account;
 }
 
-export function listAccounts(): Promise<{ accounts: Account[] }> {
-  return req("/accounts");
+export function listAccounts(opts: { asYourself?: boolean } = {}): Promise<{ accounts: Account[] }> {
+  return req("/accounts", opts.asYourself ? { headers: AS_YOURSELF } : {});
 }
 
 export function saveAccount(a: Partial<Account> & { id: string }): Promise<{ ok: true; record: Account; created: boolean }> {
@@ -229,8 +236,8 @@ export function setupLink(login: string, code: string): string {
 }
 
 /** The live registry, straight from the store rather than a build snapshot. */
-export function fetchRegistry(): Promise<Registry> {
-  return req<Registry>("/registry");
+export function fetchRegistry(opts: { asYourself?: boolean } = {}): Promise<Registry> {
+  return req<Registry>("/registry", opts.asYourself ? { headers: AS_YOURSELF } : {});
 }
 
 /**
@@ -451,7 +458,7 @@ export function retractFeedback(id: string): Promise<{ item: FeedbackItem }> {
 export async function feedbackImageUrl(id: string): Promise<string> {
   const t = token();
   if (!ENDPOINT || !t) throw new RegistryApiError(401, "Not signed in");
-  const res = await fetch(`${ENDPOINT}/feedback/${encodeURIComponent(id)}/image`, { headers: { Authorization: `Bearer ${t}` } });
+  const res = await fetch(`${ENDPOINT}/feedback/${encodeURIComponent(id)}/image`, { headers: withView({ Authorization: `Bearer ${t}` }) });
   if (!res.ok) throw new RegistryApiError(res.status, `HTTP ${res.status}`);
   return URL.createObjectURL(await res.blob());
 }

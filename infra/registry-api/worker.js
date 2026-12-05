@@ -1463,6 +1463,22 @@ function tokenClaims(a) {
   };
 }
 
+/**
+ * A Dev's "View as" (header X-View-As: `role=lead&op=op-1&projects=a,b`): the
+ * dashboard shows what that role sees, and so do the Workers. Only ever honoured
+ * for a Dev's token, so it can only narrow rights, never widen them, and the
+ * view is read-only.
+ */
+export function parseViewAs(value) {
+  if (!value) return null;
+  const q = new URLSearchParams(String(value));
+  const role = q.get("role");
+  if (!["lead", "client", "operator", "public"].includes(role)) return null;
+  const op = (q.get("op") || "").trim() || null;
+  const projects = (q.get("projects") || "").split(",").map((x) => x.trim()).filter(Boolean);
+  return { role, op, projects };
+}
+
 function requireRole(who, roles) {
   if (!who || !roles.includes(who.role)) throw new HttpError(403, "your account cannot do this");
 }
@@ -1488,7 +1504,7 @@ export default {
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
       "Access-Control-Allow-Methods": "GET,PUT,DELETE,POST,OPTIONS",
-      "Access-Control-Allow-Headers": "content-type,authorization",
+      "Access-Control-Allow-Headers": "content-type,authorization,x-view-as",
       "Access-Control-Max-Age": "86400",
     };
     if (request.method === "OPTIONS") {
@@ -1597,8 +1613,15 @@ export default {
         );
       }
 
-      const who = await whoami(request, env);
+      let who = await whoami(request, env);
       if (!who) return json({ error: "unauthorized" }, 401, cors);
+      const view = who.role === "dev" && path !== "/me" ? parseViewAs(request.headers.get("x-view-as")) : null;
+      if (view) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return json({ error: "View as is read-only: switch back to Dev to change anything" }, 403, cors);
+        }
+        who = { ...who, role: view.role, op: view.op, viewAs: true };
+      }
       // Provenance records name the account, as they always have.
       const actor = who.sub;
 
@@ -1612,7 +1635,11 @@ export default {
         const { doc } = await readAccounts(env);
         const a = doc.accounts[who.sub];
         if (a?.disabled) return json({ error: "account disabled" }, 401, cors);
-        return json({ ...(a ? publicAccount(a) : { id: who.sub, login: who.sub, role: who.role, name: who.sub }) }, 200, cors);
+        // A role or Staff link changed since sign-in: hand back a token that
+        // carries it, so the change shows without signing out and in.
+        const stale = a && (a.role !== who.role || (a.operatorId || null) !== (who.op || null));
+        const fresh = stale ? { token: await mintToken(a.id, env, tokenClaims(a)) } : {};
+        return json({ ...(a ? publicAccount(a) : { id: who.sub, login: who.sub, role: who.role, name: who.sub }), ...fresh }, 200, cors);
       }
 
       if (path === "/accounts" && request.method === "GET") {

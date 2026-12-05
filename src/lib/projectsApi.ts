@@ -6,6 +6,7 @@
 // (context/Auth.tsx), with the slow PBKDF2 half run here, as in registryApi.
 
 import { registryToken } from "./registryApi";
+import { withView } from "./viewAs";
 
 type ViteEnv = { env?: { VITE_PROJECTS_ENDPOINT?: string } };
 const ENV = (import.meta as unknown as ViteEnv).env ?? {};
@@ -151,7 +152,8 @@ export function signOutProjects(): void {
 
 async function req<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
   if (!ENDPOINT) throw new ProjectsApiError(0, "Project deliveries are not deployed");
-  const headers: Record<string, string> = { ...((init.headers as Record<string, string>) || {}) };
+  const plain = (init.headers as Record<string, string>) || {};
+  const headers: Record<string, string> = auth ? withView(plain) : { ...plain };
   if (auth) {
     const t = bearer();
     if (!t) throw new ProjectsApiError(401, "Not signed in");
