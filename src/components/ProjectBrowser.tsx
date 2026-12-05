@@ -783,6 +783,17 @@ const ItemCard = memo(function ItemCard({
             className="h-full w-full object-cover transition group-hover:scale-[1.02]"
             onError={() => setThumbBroken(true)}
           />
+        ) : !item.thumb && item.preview && !thumbBroken ? (
+          // Takes straight from the stations have a preview clip but no thumbnail
+          // yet: its first frame stands in (preload="metadata" fetches only a little).
+          <video
+            src={`${projectFileUrl(doc, item.preview)}#t=0.5`}
+            preload="metadata"
+            muted
+            playsInline
+            className="h-full w-full object-cover"
+            onError={() => setThumbBroken(true)}
+          />
         ) : (
           <div className="flex h-full w-full items-center justify-center bg-input text-text-dim">
             <ImageOff size={26} />

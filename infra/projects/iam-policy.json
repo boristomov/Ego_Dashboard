@@ -15,6 +15,17 @@
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/_registry/registry.json",
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/p/*"
       ]
+    },
+    {
+      "Sid": "ReadTakeMetadataAndPreviews",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/metadata.json",
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/monitor_clip.webm",
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/monitor_clip.json",
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/thumb.jpg"
+      ]
     }
   ]
 }

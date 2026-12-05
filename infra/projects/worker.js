@@ -290,6 +290,17 @@ function clients(env) {
   }
 }
 
+/** Mirrors parseViewAs() in infra/registry-api/worker.js: a Dev's read-only "View as". */
+export function parseViewAs(value) {
+  if (!value) return null;
+  const q = new URLSearchParams(String(value));
+  const role = q.get("role");
+  if (!["lead", "client", "operator", "public"].includes(role)) return null;
+  const op = (q.get("op") || "").trim() || null;
+  const projects = (q.get("projects") || "").split(",").map((x) => x.trim()).filter(Boolean);
+  return { role, op, projects };
+}
+
 /**
  * Who is calling: { who, admin, projects } or null. A registry token makes an
  * admin; a client token only ever names its own projects, re-checked against
@@ -305,6 +316,14 @@ export async function caller(request, env, nowMs = Date.now()) {
     // project; a client account its own (signed into the token); an operator
     // none. Tokens minted before roles existed were all admins.
     // A Lead or Dev who also records is linked to their person in Staff (t.op).
+    // A Dev may look through another role's eyes ("View as"): only ever narrower.
+    const view = t.role === "dev" ? parseViewAs(request.headers.get("x-view-as")) : null;
+    if (view) {
+      if (view.role === "public") return null;
+      if (view.role === "lead") return { who: t.sub, admin: true, projects: all, operator: view.op, viewAs: true };
+      if (view.role === "client") return { who: t.sub, admin: false, projects: clientProjects(view.projects, all, sameAccess(env)), viewAs: true };
+      return { who: t.sub, admin: false, projects: [], operator: view.op, viewAs: true };
+    }
     if (!t.role || t.role === "dev" || t.role === "lead") return { who: t.sub, admin: true, projects: all, operator: t.op || null };
     if (t.role === "client") return { who: t.sub, admin: false, projects: clientProjects(t.projects, all, sameAccess(env)) };
     // An operator opens no project; only their own performance (/stats/me).
@@ -469,6 +488,245 @@ async function freshCardEntries(env, project, index) {
     }),
   );
   return out.filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// Takes in the stations' current layout (<Task>/<session>/): found by listing
+// ---------------------------------------------------------------------------
+//
+// Until the stations write take cards (p/<project>/...), their uploads land as
+// <Task name>/<YYYYMMDD_HHMMSS>/ with no project in the path, and only a manual
+// scripts/project_feed.py run put them in the Data Browser. Opening a project
+// that lists a start day here now finds them itself: it lists the task folders
+// (a few per request, so one page load stays well inside the Worker's
+// subrequest budget), reads each new take's metadata.json, and adds a
+// preview-only entry with the checks the metadata can answer. Entries a
+// project_feed.py run wrote are never touched; its fuller checks win.
+
+const LEGACY_SINCE_DEFAULT = { "wirestock-my": "20261126" };
+const LEGACY_LIST_MAX = 12;       // task folders listed per scan
+const LEGACY_NEW_MAX = 8;         // new takes read per scan (two requests each)
+const LEGACY_RECHECK_MAX = 4;     // still-uploading takes re-listed per scan
+const LEGACY_SCAN_EVERY_MS = 60_000;
+const LEGACY_TASKS_TTL_MS = 10 * 60_000;
+const LEGACY_HOT_DAYS = 14;
+const LEGACY_NEEDED = ["left.mp4", "right.mp4", "metadata.json"];
+const LEGACY_SESSION_RE = /^\d{8}_\d{6}$/;
+// What /file may open from a legacy take folder, for team grants only.
+const LEGACY_FILES = new Set(["monitor_clip.webm", "monitor_clip.json", "thumb.jpg", "metadata.json"]);
+const legacyState = { tasks: null, tasksAt: 0, cursor: 0, scannedAt: {} };
+
+function legacySince(env, id) {
+  let map = LEGACY_SINCE_DEFAULT;
+  try {
+    if (env.LEGACY_SCAN) map = JSON.parse(env.LEGACY_SCAN);
+  } catch {
+    // keep the default
+  }
+  const v = map?.[id];
+  return typeof v === "string" && /^\d{8}$/.test(v) ? v : null;
+}
+
+/** A task folder the scan may look in: not a system folder, not p/, not TEST. Pure, for the self-test. */
+export function legacyTaskFolder(prefix) {
+  const t = String(prefix || "");
+  return !!t && t.endsWith("/") && t.indexOf("/") === t.length - 1 && !t.startsWith("_") && !t.startsWith(".") && t !== "p/" && t !== "TEST/";
+}
+
+/** `<Task>/<session>/<file>` that a team grant may open, or null. Pure, for the self-test. */
+export function legacyKey(rel) {
+  const k = String(rel || "").replace(/^legacy:/, "");
+  const parts = k.split("/");
+  if (parts.length !== 3) return null;
+  const [task, session, file] = parts;
+  if (!legacyTaskFolder(`${task}/`) || /[\u0000-\u001f]/.test(task) || task.includes("..")) return null;
+  if (!LEGACY_SESSION_RE.test(session) || !LEGACY_FILES.has(file)) return null;
+  return k;
+}
+
+/**
+ * Which task folders this scan lists: the ones with a take in the last two
+ * weeks every time, then the rest in turn. Pure, for the self-test.
+ */
+export function legacyPlan(tasks, clips, cursor, max, nowMs, hotDays = LEGACY_HOT_DAYS) {
+  const cut = new Date(nowMs - hotDays * 86400000).toISOString();
+  const hot = new Set();
+  for (const e of clips || []) {
+    const t = String(e.raw_prefix || "").split("/")[0];
+    if (t && String(e.start_time_utc || "") >= cut) hot.add(`${t}/`);
+  }
+  const first = tasks.filter((t) => hot.has(t)).slice(0, max);
+  const rest = tasks.filter((t) => !hot.has(t));
+  const n = Math.max(0, Math.min(rest.length, max - first.length));
+  const start = rest.length ? cursor % rest.length : 0;
+  const turn = Array.from({ length: n }, (_, i) => rest[(start + i) % rest.length]);
+  return { list: [...first, ...turn], cursor: rest.length ? (start + n) % rest.length : 0 };
+}
+
+function sessionIso(session) {
+  const m = /^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)$/.exec(session);
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z` : null;
+}
+
+/**
+ * A take found in the raw bucket as an index entry (the ProjectClip shape),
+ * with the checks its metadata.json can answer. `meta` may be null while the
+ * metadata is still uploading or unreadable. Pure, for the self-test.
+ */
+export function legacyEntry(project, rawPrefix, objects, meta, rules = {}, nowIso = new Date().toISOString()) {
+  const [task, session] = String(rawPrefix).split("/");
+  if (!task || !LEGACY_SESSION_RE.test(session || "")) return null;
+  const names = new Set((objects || []).map((o) => o.key.split("/").pop()));
+  const svo = names.has("recording.svo2");
+  const complete = svo ? names.has("metadata.json") : LEGACY_NEEDED.every((n) => names.has(n));
+  const m = meta || {};
+  const rd = m.recording_details || {};
+  const station = rd.station != null ? String(rd.station) : null;
+  const digits = String(station || "").replace(/\D/g, "") || "0";
+  const start = sessionIso(session);
+  const res = String(m.recording_settings?.resolution || (m.camera?.width ? `${m.camera.width}x${m.camera.height}` : "") || "");
+  const fps = Number(m.fps?.nominal ?? m.fps) || null;
+  const dur = Number(m.duration_seconds) || 0;
+  const st = m.stereo || {};
+  const dropPct = (written, dropped) => {
+    const w = Number(written), d = Number(dropped);
+    return Number.isFinite(w) && Number.isFinite(d) && w + d > 0 ? Math.round((d / (w + d)) * 10000) / 100 : null;
+  };
+  const checks = [];
+  const add = (id, ok, value, limit, note) =>
+    checks.push({ id, ok, status: ok === true ? "pass" : ok === false ? "fail" : "na", value: value ?? null, limit: limit ?? undefined, ...(note ? { note } : {}) });
+  add("upload_complete", complete ? true : null, names.size, svo ? "recording.svo2 + metadata.json" : "left.mp4, right.mp4, metadata.json",
+    complete ? "" : "the station is still uploading");
+  if (meta) {
+    const d = rules.durationSec || {};
+    const dOk = d.min == null && d.max == null ? null : (d.min == null || dur >= d.min) && (d.max == null || dur <= d.max);
+    add("clip_duration", dOk, Math.round(dur * 10) / 10, d.min != null || d.max != null ? `${d.min ?? 0}-${d.max ?? "∞"} s` : undefined);
+    const wantRes = rules.resolution === "HD1080" ? "1920x1080" : rules.resolution === "HD720" ? "1280x720" : rules.resolution || null;
+    add("resolution", wantRes && res ? res === wantRes : null, res || null, wantRes || undefined);
+    const fpsList = Array.isArray(rules.fps) ? rules.fps.map(Number) : rules.fps != null ? [Number(rules.fps)] : [];
+    add("frame_rate", fpsList.length && fps ? fpsList.includes(Math.round(fps)) : null, fps, fpsList.length ? fpsList.join(" or ") : undefined);
+    const maxDrop = rules.maxDropPct != null ? Number(rules.maxDropPct) : null;
+    const dl = dropPct(st.left_written, st.left_dropped);
+    const dr = dropPct(st.right_written, st.right_dropped);
+    add("dropped_frames_left", maxDrop != null && dl != null ? dl <= maxDrop : null, dl, maxDrop != null ? `<= ${maxDrop} %` : undefined);
+    add("dropped_frames_right", maxDrop != null && dr != null ? dr <= maxDrop : null, dr, maxDrop != null ? `<= ${maxDrop} %` : undefined);
+    const gap = m.max_frame_gap_ms != null ? Number(m.max_frame_gap_ms) : null;
+    const maxGap = rules.maxGapMs != null ? Number(rules.maxGapMs) : null;
+    add("longest_gap_left", maxGap != null && gap != null ? gap <= maxGap : null, gap != null ? Math.round(gap) / 1000 : null,
+      maxGap != null ? `<= ${maxGap / 1000} s` : undefined, "station's measured longest gap");
+    const q = String(m.quality_status || "");
+    add("recorder_report", q ? /^ok\b/i.test(q) : null, q || null, "OK", q && !/^ok\b/i.test(q) ? q : "");
+    add("operator_recorded", !!(rd.operator_id || rd.operator_name), rd.operator_code || rd.operator_name || null, "signed in");
+    add("clock_set", !session.startsWith("1970"), session.slice(0, 8), "real date");
+    add("exposure_brightness", null, null, undefined, "measured when the QA script runs");
+  }
+  const fail = checks.some((c) => c.ok === false);
+  const preview = names.has("monitor_clip.webm") ? `legacy:${rawPrefix}/monitor_clip.webm` : null;
+  return {
+    clip_id: `R${digits.padStart(2, "0")}-${session.slice(0, 8)}T${session.slice(9)}Z`,
+    session,
+    station,
+    task_name: task,
+    task_as_recorded: task,
+    duration_s: dur,
+    start_time_utc: start,
+    resolution: res,
+    fps,
+    capture_format: m.capture_format || (svo ? "svo2" : "stereo_mp4"),
+    narration: rules.narration === "post" ? { style: "post_capture" } : undefined,
+    checks,
+    checks_passed: meta ? !fail : null,
+    verdict: meta ? (fail ? "fail" : "ok") : null,
+    upload: complete ? "complete" : "pending",
+    prefix: `legacy:${rawPrefix}`,
+    raw_prefix: rawPrefix,
+    thumb: names.has("thumb.jpg") ? `legacy:${rawPrefix}/thumb.jpg` : null,
+    preview,
+    files: (objects || []).map((o) => {
+      const n = o.key.split("/").pop();
+      return { name: n, label: FILE_LABEL[n] || n, bytes: o.size || 0 };
+    }),
+    qa: { site: rd.site || rd.location || null, operator: rd.operator_code || rd.operator_name || null, brightness: null, checked_at: nowIso },
+    operator_id: rd.operator_id || null,
+    interim: true,
+    unpackaged: true,
+    source: "raw",
+    raw_files: names.size,
+  };
+}
+
+/** Add or refresh raw-bucket entries (by raw_prefix); entries from project_feed.py or packaging win. Pure, for the self-test. */
+export function mergeLegacy(index, entries) {
+  const list = [...(index.clips || [])];
+  const at = new Map(list.map((e, i) => [e.raw_prefix || `#${i}`, i]));
+  for (const e of entries) {
+    const i = at.get(e.raw_prefix);
+    if (i == null) {
+      at.set(e.raw_prefix, list.length);
+      list.push(e);
+    } else if (list[i].source === "raw") {
+      list[i] = { ...e, relabel: list[i].relabel ?? null, task_name: list[i].relabel?.task_name || e.task_name };
+    }
+  }
+  list.sort((a, b) => String(b.start_time_utc || "").localeCompare(String(a.start_time_utc || "")));
+  return { ...index, clips: list };
+}
+
+/** New takes (and finished uploads) in the raw bucket's task folders, as entries. [] when not due or not readable. */
+async function freshLegacyEntries(env, id, index, nowMs = Date.now()) {
+  const since = legacySince(env, id);
+  if (!since || !env.RAW_BUCKET) return [];
+  if (nowMs - (legacyState.scannedAt[id] || 0) < LEGACY_SCAN_EVERY_MS) return [];
+  legacyState.scannedAt[id] = nowMs;
+  const c = { ...creds(env), bucket: env.RAW_BUCKET };
+  try {
+    if (!legacyState.tasks || nowMs - legacyState.tasksAt > LEGACY_TASKS_TTL_MS) {
+      const top = await listObjects(c, "", "/", 2);
+      legacyState.tasks = top.prefixes.filter(legacyTaskFolder).sort();
+      legacyState.tasksAt = nowMs;
+    }
+    const clips = index.clips || [];
+    const plan = legacyPlan(legacyState.tasks, clips, legacyState.cursor, LEGACY_LIST_MAX, nowMs);
+    legacyState.cursor = plan.cursor;
+    const known = new Map(clips.filter((e) => e.raw_prefix).map((e) => [e.raw_prefix, e]));
+    const listed = await Promise.all(
+      plan.list.map((t) => listObjects(c, t, "/", 1, `${t}${since}`).then((l) => l.prefixes).catch(() => [])),
+    );
+    const found = listed
+      .flat()
+      .map((p) => p.replace(/\/+$/, ""))
+      .filter((p) => LEGACY_SESSION_RE.test(p.split("/")[1] || "") && p.split("/")[1] >= since);
+    const fresh = found.filter((p) => !known.has(p)).sort((a, b) => b.split("/")[1].localeCompare(a.split("/")[1])).slice(0, LEGACY_NEW_MAX);
+    const recheck = clips
+      .filter((e) => e.source === "raw" && (e.upload === "pending" || e.checks_passed == null))
+      .map((e) => e.raw_prefix)
+      .slice(0, LEGACY_RECHECK_MAX);
+    const rules = projectRecord(id)?.rules || {};
+    const nowIso = new Date(nowMs).toISOString();
+    const out = await Promise.all(
+      [...fresh, ...recheck].map(async (rp) => {
+        try {
+          const { objects } = await listObjects(c, `${rp}/`, null, 1);
+          if (!objects.length) return null;
+          let meta = null;
+          if (objects.some((o) => o.key.endsWith("/metadata.json"))) {
+            const res = await s3Fetch(c, { key: `${rp}/metadata.json` });
+            if (res.ok) meta = await res.json().catch(() => null);
+          }
+          const prev = known.get(rp);
+          const e = legacyEntry(id, rp, objects, meta, rules, nowIso);
+          // Nothing new about a take that was still uploading: leave it as it was.
+          if (e && prev && prev.upload === e.upload && prev.raw_files === e.raw_files && prev.checks_passed === e.checks_passed) return null;
+          return e;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return out.filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -725,12 +983,15 @@ export function docName(name) {
 }
 
 /** One listing page set under a prefix: objects (key, size, modified, class) and, with a delimiter, sub-folders. */
-async function listObjects(c, prefix, delimiter, maxPages = 5) {
+async function listObjects(c, prefix, delimiter, maxPages = 5, startAfter = "") {
   const objects = [];
   const prefixes = [];
   let token = "";
   for (let page = 0; page < maxPages; page++) {
-    const query = { "list-type": "2", prefix, ...(delimiter ? { delimiter } : {}), ...(token ? { "continuation-token": token } : {}) };
+    const query = {
+      "list-type": "2", prefix, ...(delimiter ? { delimiter } : {}),
+      ...(token ? { "continuation-token": token } : startAfter ? { "start-after": startAfter } : {}),
+    };
     const xml = await (await s3Fetch(c, { query })).text();
     for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
       const b = m[1];
@@ -866,7 +1127,7 @@ export function viewIndex(index, delivery, admin) {
   }
   // Without a delivery list a client sees every published entry, but never a
   // take that arrived straight from a station: those need choosing first.
-  const visible = chosen ? list.filter((e) => chosen.has(entryId(e))) : list.filter((e) => e.source !== "card");
+  const visible = chosen ? list.filter((e) => chosen.has(entryId(e))) : list.filter((e) => e.source !== "card" && e.source !== "raw");
   return {
     ...index,
     [field]: visible.map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !INTERNAL_FIELDS.includes(k)))),
@@ -922,7 +1183,7 @@ export default {
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
       "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS",
-      "Access-Control-Allow-Headers": "authorization,content-type",
+      "Access-Control-Allow-Headers": "authorization,content-type,x-view-as",
       "Access-Control-Max-Age": "86400",
     };
     const json = (body, status = 200) =>
@@ -977,9 +1238,11 @@ export default {
         const grant = await verify(url.searchParams.get("g"), env.CLIENT_TOKEN_SECRET);
         if (!grant || grant.kind !== "grant" || grant.p !== project) return json({ error: "link expired; reload the page" }, 403);
         const k = url.searchParams.get("k") || "";
-        const raw = k.startsWith("raw:");
+        const legacy = k.startsWith("legacy:");
+        if (legacy && !grant.adm) return json({ error: "not your file" }, 403);
+        const raw = legacy || k.startsWith("raw:");
         if (raw && !env.RAW_BUCKET) return json({ error: "raw files are not configured" }, 500);
-        const key = raw ? rawKey(project, k) : fileKey(project, k);
+        const key = legacy ? legacyKey(k) : raw ? rawKey(project, k) : fileKey(project, k);
         if (!key) return json({ error: "bad key" }, 400);
         const query = {};
         if (url.searchParams.get("dl") === "1") {
@@ -992,6 +1255,7 @@ export default {
       await refreshProjects(env);
       const who = await caller(request, env);
       if (!who) return json({ error: "unauthorized" }, 401);
+      if (who.viewAs && request.method !== "GET") return json({ error: "View as is read-only: switch back to Dev to change anything" }, 403);
 
       // Performance: the team sees everyone (optionally one person), an
       // operator only themselves.
@@ -1038,8 +1302,12 @@ export default {
           : { schema: "ego-project-index/1", project: id, title: projects(env)[id] || id, updated_at: new Date().toISOString(), clips: [] };
         // Takes straight from the stations: shown now, written to the index in the background.
         const fresh = await freshCardEntries(env, id, stored);
-        if (fresh.length) {
-          stored = { ...mergeCards(stored, fresh), updated_at: new Date().toISOString() };
+        // Uploads in the stations' current layout: the team's page loads find them.
+        const found = who.admin ? await freshLegacyEntries(env, id, stored) : [];
+        if (fresh.length || found.length) {
+          if (fresh.length) stored = mergeCards(stored, fresh);
+          if (found.length) stored = mergeLegacy(stored, found);
+          stored = { ...stored, updated_at: new Date().toISOString() };
           if (deletesConfigured(env) && ctx?.waitUntil) {
             ctx.waitUntil(
               putJson(deleteCreds(env, env.PROJECTS_BUCKET), `projects/${id}/index.json`, stored, {
@@ -1052,7 +1320,7 @@ export default {
         if (!(stored.clips || stored.sessions || []).length) return json({ error: "this project has nothing published yet" }, 404);
         const index = viewIndex(stored, await readDelivery(env, id), who.admin);
         const exp = Math.floor(Date.now() / 1000) + GRANT_TTL_S;
-        const grant = await mint({ kind: "grant", p: id, sub: who.who, exp }, env.CLIENT_TOKEN_SECRET);
+        const grant = await mint({ kind: "grant", p: id, sub: who.who, exp, ...(who.admin ? { adm: true } : {}) }, env.CLIENT_TOKEN_SECRET);
         const tasks = who.admin ? await readTasks(env, id) : undefined;
         // The project's contract (rules) is shown to whoever may open it; the
         // rest of the record only to the team.
@@ -1070,7 +1338,7 @@ export default {
         const c = deleteCreds(env, env.PROJECTS_BUCKET);
         const [top, docs] = await Promise.all([listObjects(c, `projects/${id}/`, "/"), listObjects(c, `projects/${id}/docs/`)]);
         const exp = Math.floor(Date.now() / 1000) + GRANT_TTL_S;
-        const grant = await mint({ kind: "grant", p: id, sub: who.who, exp }, env.CLIENT_TOKEN_SECRET);
+        const grant = await mint({ kind: "grant", p: id, sub: who.who, exp, ...(who.admin ? { adm: true } : {}) }, env.CLIENT_TOKEN_SECRET);
         return json({ project: id, grant, artifacts: top.objects, folders: top.prefixes, docs: docs.objects });
       }
 

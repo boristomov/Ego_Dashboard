@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, projectsFromRegistry, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, projectsFromRegistry, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -63,6 +63,21 @@ const req = (path, init = {}, token) =>
   check((await caller(asReq(forged), env))?.admin !== true, "a client-kind token is never an admin");
   const grant = await mint({ kind: "grant", p: "wirestock", sub: "x", exp: now() + 60 }, CLIENT_TOKEN_SECRET);
   check((await caller(asReq(grant), env)) === null, "a file grant is not a sign-in");
+  {
+    // A Dev's "View as": narrows, never widens, and only for a Dev.
+    const viewReq = (tok, v) => new Request("https://x/projects", { headers: { authorization: `Bearer ${tok}`, "x-view-as": v } });
+    const dev = await mint({ sub: "boris", role: "dev", exp: now() + 60 }, SESSION_SECRET);
+    const lead = await mint({ sub: "jay", role: "lead", exp: now() + 60 }, SESSION_SECRET);
+    const op = await mint({ sub: "my-001", role: "operator", op: "op-1", exp: now() + 60 }, SESSION_SECRET);
+    const asClient = await caller(viewReq(dev, "role=client&projects=wirestock"), env);
+    check(asClient && !asClient.admin && asClient.projects.join() === "wirestock,wirestock-my" && asClient.viewAs, "a Dev viewing as a Wirestock client sees only Wirestock's projects");
+    const asOp = await caller(viewReq(dev, "role=operator&op=op-7"), env);
+    check(asOp && !asOp.admin && !asOp.projects.length && asOp.operator === "op-7", "a Dev viewing as an operator gets that person's view");
+    check((await caller(viewReq(dev, "role=public"), env)) === null, "a Dev viewing as a visitor is signed out to the Workers");
+    check((await caller(viewReq(dev, "role=dev"), env))?.viewAs !== true, "View as Dev is just the Dev");
+    check((await caller(viewReq(lead, "role=client&projects=samples"), env))?.admin === true, "only a Dev's View as is honoured");
+    check((await caller(viewReq(op, "role=lead"), env))?.admin !== true, "an operator cannot view as a Lead");
+  }
   // Roles (registry tokens since accounts): Dev/Lead see everything, a client
   // account its own signed projects, an operator nothing.
   const lead = await caller(asReq(await mint({ sub: "jay", role: "lead", exp: now() + 60 }, SESSION_SECRET)), env);
@@ -328,6 +343,69 @@ if (process.env.LIVE_DELETE === "1" && process.env.RAW_BUCKET) {
     "a second relabel keeps the original label and clears what the new task does not set");
   const client = viewIndex({ clips: [once] }, null, false);
   check(!("relabel" in client.clips[0]) && client.clips[0].task_name === "Prepare a salad", "a client sees the new task, not the note");
+}
+
+{
+  // Uploads in the stations' current layout (<Task>/<session>/), found by listing.
+  check(legacyTaskFolder("Washing Dishes/") && legacyTaskFolder("Wiping down a car's interior/"), "task folders, spaces and apostrophes too");
+  check(!legacyTaskFolder("_registry/") && !legacyTaskFolder("p/") && !legacyTaskFolder("TEST/") && !legacyTaskFolder("a/b/"),
+    "never system folders, p/, TEST or nested paths");
+  check(legacyKey("legacy:Washing Dishes/20261205_034804/monitor_clip.webm") === "Washing Dishes/20261205_034804/monitor_clip.webm",
+    "a take's preview clip is a legacy key");
+  check(legacyKey("legacy:Washing Dishes/20261205_034804/left.mp4") === null, "but not its full video");
+  check(legacyKey("legacy:_registry/20261205_034804/metadata.json") === null && legacyKey("legacy:../x/20261205_034804/thumb.jpg") === null
+    && legacyKey("legacy:Washing Dishes/notasession/thumb.jpg") === null, "nor system folders, climbing or non-sessions");
+
+  const tasks = ["A/", "B/", "C/", "D/", "Washing Dishes/"];
+  const nowMs = Date.parse("2026-12-05T06:00:00Z");
+  const clips = [{ raw_prefix: "Washing Dishes/20261203_093220", start_time_utc: "2026-12-03T09:32:20Z" },
+    { raw_prefix: "A/20261001_100000", start_time_utc: "2026-10-01T10:00:00Z" }];
+  const p1 = legacyPlan(tasks, clips, 0, 3, nowMs);
+  const p2 = legacyPlan(tasks, clips, p1.cursor, 3, nowMs);
+  check(p1.list[0] === "Washing Dishes/" && p2.list[0] === "Washing Dishes/", "a folder with a recent take is listed every scan");
+  check(p1.list.slice(1).join() === "A/,B/" && p2.list.slice(1).join() === "C/,D/", "the rest take turns");
+
+  const objs = (names) => names.map((n) => ({ key: `Washing Dishes/20261205_034804/${n}`, size: 10 }));
+  const meta = { duration_seconds: 542.19, capture_format: "stereo_mp4", quality_status: "OK", max_frame_gap_ms: 49.7,
+    recording_settings: { resolution: "1920x1080" }, fps: { nominal: 60 },
+    stereo: { left_written: 32529, left_dropped: 0, right_written: 32529, right_dropped: 0 },
+    recording_details: { station: "4", operator_id: "op-1952683a", operator_code: "DEV-01", site: "Beijing" } };
+  const rules = { durationSec: { min: 60, max: 1200 }, resolution: "HD1080", fps: [60], maxDropPct: 0.5, maxGapMs: 500, narration: "post" };
+  const done = legacyEntry("wirestock-my", "Washing Dishes/20261205_034804",
+    objs(["left.mp4", "right.mp4", "metadata.json", "monitor_clip.webm"]), meta, rules, "t");
+  const byId = Object.fromEntries(done.checks.map((c) => [c.id, c]));
+  check(done.clip_id === "R04-20261205T034804Z" && done.station === "4" && done.start_time_utc === "2026-12-05T03:48:04Z"
+    && done.upload === "complete" && done.source === "raw", "a finished take becomes an entry with its station and start");
+  check(["upload_complete", "clip_duration", "resolution", "frame_rate", "dropped_frames_left", "longest_gap_left", "recorder_report"]
+    .every((id) => byId[id].ok === true) && byId.exposure_brightness.ok === null && done.checks_passed === true,
+    "metadata checks pass; brightness waits for the QA script");
+  check(done.preview === "legacy:Washing Dishes/20261205_034804/monitor_clip.webm" && done.thumb === null, "preview from the raw folder");
+  const up = legacyEntry("wirestock-my", "Washing Dishes/20261205_034804", objs(["metadata.json", "left.mp4"]), meta, rules, "t");
+  check(up.upload === "pending" && up.checks.find((c) => c.id === "upload_complete").ok === null, "a half-uploaded take is uploading, not failed");
+  const bare = legacyEntry("wirestock-my", "Washing Dishes/20261205_034804", objs(["left.mp4"]), null, rules, "t");
+  check(bare && bare.checks_passed === null && bare.task_name === "Washing Dishes", "no metadata yet: shown, nothing judged");
+  const bad = legacyEntry("wirestock-my", "Washing Dishes/20261205_034804", objs(["left.mp4", "right.mp4", "metadata.json"]),
+    { ...meta, quality_status: "DEGRADED – 166 frames lost", duration_seconds: 20 }, rules, "t");
+  check(bad.checks_passed === false && bad.checks.find((c) => c.id === "recorder_report").ok === false, "a degraded short take fails");
+
+  const feed = { clip_id: "TAI-R04-x", raw_prefix: "Washing Dishes/20261205_034804", start_time_utc: "2026-12-05T03:48:05Z", checks: [] };
+  const kept = mergeLegacy({ clips: [feed] }, [done]);
+  check(kept.clips.length === 1 && kept.clips[0].clip_id === "TAI-R04-x", "an entry from project_feed.py is never replaced");
+  const grown = mergeLegacy(mergeLegacy({ clips: [] }, [up]), [done]);
+  check(grown.clips.length === 1 && grown.clips[0].upload === "complete", "an uploading entry is refreshed when it finishes");
+  const seen = viewIndex({ clips: [done, { clip_id: "P", source: undefined }] }, null, false);
+  check(seen.clips.length === 1 && seen.clips[0].clip_id === "P", "a client never sees a raw-bucket entry without a delivery list");
+
+  const cfg = { ...env, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret", AWS_REGION: "us-west-2",
+    PROJECTS_BUCKET: "bucket", RAW_BUCKET: "raw" };
+  const k = encodeURIComponent("legacy:Washing Dishes/20261205_034804/monitor_clip.webm");
+  const team = await mint({ kind: "grant", p: "wirestock-my", sub: "jay", exp: now() + 60, adm: true }, CLIENT_TOKEN_SECRET);
+  const cli = await mint({ kind: "grant", p: "wirestock-my", sub: "buyer@client.example", exp: now() + 60 }, CLIENT_TOKEN_SECRET);
+  const tr = await worker.fetch(new Request(`https://p.example/file?p=wirestock-my&k=${k}&g=${team}`), cfg);
+  check(tr.status === 302 && (tr.headers.get("location") || "").startsWith("https://raw.s3.us-west-2.amazonaws.com/Washing%20Dishes/20261205_034804/monitor_clip.webm?"),
+    "a team grant opens a take's preview in the raw bucket");
+  const cr = await worker.fetch(new Request(`https://p.example/file?p=wirestock-my&k=${k}&g=${cli}`), cfg);
+  check(cr.status === 403, "a client grant cannot open raw-bucket files");
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : "\nall project checks passed");
