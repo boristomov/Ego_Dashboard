@@ -89,8 +89,8 @@ state is not `active`.
 Adding someone is one step (Data operations › Staff › Add staff member,
 Devs and Leads): `POST /staff/onboard` saves the person, issues their staff
 code, makes their **operator** account (login = staff ID, linked by
-`operatorId`) with a one-time setup link (72 h), and emails them all of it in
-English and Chinese, with links to egodash and Training and what to do first.
+`operatorId`) with a one-time setup link (72 h), and emails them all of it
+(English), with links to egodash and Training and what to do first.
 The email never holds a password: the person chooses one from the link.
 `POST /staff/<id>/welcome` does the same for someone already in Staff; it
 keeps their code unless `newCode` is set, and always makes a fresh link (the

@@ -578,7 +578,7 @@ export function OperatorEditor({
               <span>
                 Email their details
                 <span className="block text-text-dim">
-                  Staff ID, staff code{withAccount ? ", setup link, egodash and Training links" : ""}, and what to do first, in English and 中文. Needs their email above.
+                  Staff ID, staff code{withAccount ? ", setup link, egodash and Training links" : ""}, and what to do first. Needs their email above.
                 </span>
               </span>
             </label>

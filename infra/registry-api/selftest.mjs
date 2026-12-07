@@ -1048,26 +1048,30 @@ await checkAsync("training: a missing document (403 without ListBucket) is creat
 // Staff onboarding and welcome emails
 // ---------------------------------------------------------------------------
 
-check("welcome: the email has the staff ID, code, link, egodash and Training, in English and Chinese", () => {
+check("welcome: the email has the staff ID, code, link, egodash and Training, in English only", () => {
   const setup = { url: "https://egodash.aithoth.com/#/setup?login=MY-002&code=abc123", exp: "2026-12-09T10:30:00.000Z", login: "MY-002" };
   const m = welcomeEmail({ name: "Ana <b>", staffId: "MY-002", pin: "4821", setup, site: "Malaysia", dashboardUrl: "https://egodash.aithoth.com/", replyTo: "lead@aithoth.com" });
-  for (const part of ["MY-002", "4821", setup.url, "https://egodash.aithoth.com/#/training", "Hello Ana <b>,", "你的员工码", "录制基础", "Malaysia time", "马来西亚时间", "reply to this email"]) {
+  for (const part of ["MY-002", "4821", setup.url, "https://egodash.aithoth.com/#/training", "Hello Ana <b>,", "Recording basics", "Malaysia time", "Reply to this email"]) {
     if (!m.text.includes(part)) throw new Error(`text lacks ${part}`);
   }
-  for (const part of ["4821", "MY-002", "#/setup?login=MY-002&amp;code=abc123", "Ana &lt;b&gt;", 'lang="zh-CN"']) {
+  for (const part of ["MY-002", ">4<", ">8<", ">2<", ">1<", "#/setup?login=MY-002&amp;code=abc123", "Welcome aboard, Ana &lt;b&gt;.", "Set my password", "#/training", 'lang="en"']) {
     if (!m.html.includes(part)) throw new Error(`html lacks ${part}`);
   }
   if (m.html.includes("Ana <b>")) throw new Error("name not escaped in HTML");
-  if (!/staff code/.test(m.subject) || !/员工码/.test(m.subject)) throw new Error("subject not bilingual");
-  if (/password[ \t]*[:：][ \t]*\S/i.test(m.text) || /密码[ \t]*[:：][ \t]*\S/.test(m.text)) throw new Error("something looks like a password value");
-  eq(formatExpiry("2026-12-09T10:30:00.000Z", "Malaysia").en.includes("18:30"), true, "expiry in Malaysia time (UTC+8)");
+  if (/[㐀-鿿]/.test(m.subject + m.text + m.html)) throw new Error("Chinese text in the email");
+  if (/password[ \t]*:[ \t]*\S/i.test(m.text)) throw new Error("something looks like a password value");
+  if (!formatExpiry("2026-12-09T10:30:00.000Z", "Malaysia").includes("18:30")) throw new Error("expiry not in Malaysia time (UTC+8)");
 });
 
 check("welcome: no account means no setup link, no egodash links; an email login is named", () => {
   const m = welcomeEmail({ name: "Bo", staffId: "BEI-001", pin: "5830", setup: null, site: "Beijing", dashboardUrl: "https://egodash.aithoth.com/" });
-  eq([m.text.includes("#/setup"), m.text.includes("#/training"), m.text.includes("5830"), m.text.includes("reply to this email")], [false, false, true, false], "code only");
+  eq(
+    [m.text.includes("#/setup"), m.text.includes("#/training"), m.html.includes("Set my password"), m.text.includes("5830"), m.text.includes("Reply to this email")],
+    [false, false, false, true, false],
+    "code only",
+  );
   const lead = welcomeEmail({ name: "Lee", staffId: "MY-003", pin: "5830", setup: { url: "https://x/#/setup?login=lee%40aithoth.com&code=z", exp: "2026-12-09T00:00:00Z", login: "lee@aithoth.com" }, site: "Malaysia", dashboardUrl: "https://x/" });
-  eq([lead.text.includes("Your egodash username: lee@aithoth.com"), lead.text.includes("It is also your egodash username")], [true, false], "username named when it is not the staff ID");
+  eq([lead.text.includes("egodash username:   lee@aithoth.com"), lead.text.includes("also your egodash username"), lead.text.includes("Use your username, lee@aithoth.com")], [true, false, true], "username named when it is not the staff ID");
 });
 
 check("welcome: dashboard link comes from the environment, never the request", () => {
@@ -1218,7 +1222,7 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
       "sent through Graph as the one mailbox, replies to the Lead",
     );
     const sentText = mail.body.message.body.content;
-    for (const part of [pin, "MY-002", out.setupLink.url.replace(/&/g, "&amp;"), "#/training", "你的员工码"]) if (!sentText.includes(part)) throw new Error(`email lacks ${part}`);
+    for (const part of [...pin].map((c) => `>${c}<`).concat(["MY-002", out.setupLink.url.replace(/&/g, "&amp;"), "#/training", "Welcome aboard, Nia."])) if (!sentText.includes(part)) throw new Error(`email lacks ${part}`);
     const log = get("_registry/welcome.json");
     const logText = JSON.stringify(log);
     eq([log.sent.length, log.sent[0].kind, log.sent[0].by, log.sent[0].to, log.sent[0].ok], [1, "onboard", "lead1", "n@example.com", true], "logged");

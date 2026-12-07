@@ -1399,8 +1399,7 @@ async function casTraining(env, mutate) {
 // Adding someone used to be two steps in two tabs (Staff, then Accounts), and
 // a code and a link to hand over by hand. POST /staff/onboard does all of it:
 // the person, their staff code, their operator account (login = staff ID), a
-// one-time setup link, and a welcome email with all of it in English and
-// Chinese. POST /staff/<id>/welcome does the same for someone already in
+// one-time setup link, and a welcome email with all of it. POST /staff/<id>/welcome does the same for someone already in
 // Staff ("Give egodash access", "Resend welcome email").
 //
 // Each part reports its own outcome and nothing that landed is rolled back: a
@@ -1427,11 +1426,11 @@ const GRAPH_FAIL_CACHE_MS = 60 * 1000;
 export const EMAIL_RE = /^[^\s@<>",;:()]+@[^\s@<>",;:()]+\.[^\s@<>",;:()]+$/;
 // Where a site's people read the setup link's expiry.
 const SITE_TIME = {
-  Malaysia: ["Asia/Kuala_Lumpur", "Malaysia time", "马来西亚时间"],
-  Indonesia: ["Asia/Jakarta", "Jakarta time", "雅加达时间"],
-  "US San Mateo": ["America/Los_Angeles", "California time", "加州时间"],
-  Beijing: ["Asia/Shanghai", "Beijing time", "北京时间"],
-  Philippines: ["Asia/Manila", "Manila time", "马尼拉时间"],
+  Malaysia: ["Asia/Kuala_Lumpur", "Malaysia time"],
+  Indonesia: ["Asia/Jakarta", "Jakarta time"],
+  "US San Mateo": ["America/Los_Angeles", "California time"],
+  Beijing: ["Asia/Shanghai", "Beijing time"],
+  Philippines: ["Asia/Manila", "Manila time"],
 };
 
 /**
@@ -1584,156 +1583,153 @@ async function sendEmail(env, msg) {
   throw new HttpError(502, `Microsoft Graph did not send it (${res.status}): ${why}${hint}`);
 }
 
-/** The setup link's expiry in the person's own time zone, in both languages. */
+/** The setup link's expiry in the person's own time zone. */
 export function formatExpiry(iso, site) {
-  const [tz, en, zh] = SITE_TIME[site] || ["UTC", "UTC", "UTC"];
+  const [tz, label] = SITE_TIME[site] || ["UTC", "UTC"];
   const d = new Date(iso);
   try {
-    const opt = { timeZone: tz, year: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-    return {
-      en: `${new Intl.DateTimeFormat("en-GB", { ...opt, month: "short" }).format(d)} (${en})`,
-      zh: `${new Intl.DateTimeFormat("zh-CN", { ...opt, month: "long" }).format(d)}（${zh}）`,
-    };
+    const f = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return `${f.format(d)} (${label})`;
   } catch {
-    const s = `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-    return { en: s, zh: s };
+    return `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
   }
 }
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const WELCOME_TEXT = {
-  en: {
-    hello: (n) => `Hello ${n},`,
-    intro: "Welcome to AIThoth. Here is what you need to start recording, and to sign in to egodash, the team dashboard.",
-    staffId: "Your staff ID",
-    staffIdNote: "It is also your egodash username.",
-    staffIdNoteNoAccount: "It goes on every take you record.",
-    username: "Your egodash username",
-    code: "Your staff code",
-    codeNote:
-      "Type it on the back screen keypad of a station to start your shift. It only unlocks the station: it is not your egodash password. Never share it or write it on the station.",
-    noCode: "Your Lead will give you your 4-digit staff code.",
-    setTitle: "Set your egodash password",
-    setNote: (exp) => `The link works once, until ${exp}. Choose a password of at least 10 characters; nobody else will know it.`,
-    setButton: "Set my password",
-    links: "egodash",
-    training: "Training",
-    first: "What to do first",
-    steps: [
-      "Open the link above and choose your password.",
-      "Sign in to egodash with your staff ID and that password.",
-      "Do the Training, starting with Recording basics.",
-      "At a station, type your staff code on the back screen to start your shift.",
-    ],
-    signInOther: "Sign in to egodash with your username (above) and that password.",
-    stepsNoAccount: [
-      "At a station, type your staff code on the back screen to start your shift.",
-      "Your Lead will show you how to record and will give you egodash access.",
-    ],
-    questions: (reply) => (reply ? "Questions? Ask your Lead, or reply to this email." : "Questions? Ask your Lead."),
-    expired: "If the link has expired, ask your Lead to send this email again.",
-  },
-  zh: {
-    hello: (n) => `${n}，你好：`,
-    intro: "欢迎加入 AIThoth。以下是开始录制、登录团队看板 egodash 所需的信息。",
-    staffId: "你的员工编号",
-    staffIdNote: "这也是你登录 egodash 的用户名。",
-    staffIdNoteNoAccount: "你录制的每一段都会带上这个编号。",
-    username: "你的 egodash 用户名",
-    code: "你的员工码",
-    codeNote: "在工作站背屏键盘上输入员工码，开始当班。它只用于解锁工作站，不是你的 egodash 密码。不要把员工码告诉别人，也不要写在工作站上。",
-    noCode: "主管会把你的 4 位员工码交给你。",
-    setTitle: "设置你的 egodash 密码",
-    setNote: (exp) => `链接只能使用一次，有效期至 ${exp}。密码至少 10 个字符，只有你自己知道。`,
-    setButton: "设置我的密码",
-    links: "egodash",
-    training: "培训",
-    first: "第一步做什么",
-    steps: [
-      "打开上面的链接，设置你的密码。",
-      "用员工编号和这个密码登录 egodash。",
-      "完成培训，从“录制基础”开始。",
-      "在工作站背屏上输入你的员工码，开始当班。",
-    ],
-    signInOther: "用上面的用户名和这个密码登录 egodash。",
-    stepsNoAccount: ["在工作站背屏上输入你的员工码，开始当班。", "主管会教你如何录制，并为你开通 egodash。"],
-    questions: (reply) => (reply ? "有问题请问你的主管，或直接回复这封邮件。" : "有问题请问你的主管。"),
-    expired: "如果链接已过期，请主管重新发送这封邮件。",
-  },
-};
+/** Steps for someone with an egodash account; `otherLogin` when it is not their staff ID. */
+function welcomeSteps(setup, otherLogin) {
+  if (!setup) {
+    return [
+      ["Find your station", "At the start of your shift, type your staff code on the station's back screen keypad."],
+      ["Learn the basics", "Your Lead will show you how to record and set up your egodash access."],
+    ];
+  }
+  return [
+    ["Set your password", "Open the setup link above. Pick at least 10 characters; nobody else will ever see it."],
+    ["Sign in to egodash", otherLogin ? `Use your username, ${otherLogin}, and your new password.` : "Use your staff ID and your new password."],
+    ["Do your Training", "Start with Recording basics. Each lesson ends with a short check."],
+    ["Start your first shift", "Type your staff code on the station's back screen keypad."],
+  ];
+}
 
 /**
- * The welcome email, text and HTML, English then Chinese. Pure, for the tests.
- * `pin` or `setup` may be missing (that part failed, or there is no account);
- * a password never appears, because nobody but the person ever has one.
+ * The welcome email, text and HTML. Pure, for the tests. `pin` or `setup` may
+ * be missing (that part failed, or there is no account); a password never
+ * appears, because nobody but the person ever has one.
+ *
+ * Table layout and inline styles, because that is what Outlook and Gmail render.
  */
 export function welcomeEmail({ name, staffId, pin, setup, site, dashboardUrl, replyTo }) {
   const exp = setup ? formatExpiry(setup.exp, site) : null;
-  // Someone whose account signs in with an email (a Lead who also records).
-  const otherLogin = setup && setup.login && normLogin(setup.login) !== normLogin(staffId) ? setup.login : null;
-  const stepsFor = (L) => (!setup ? L.stepsNoAccount : otherLogin ? L.steps.map((x, i) => (i === 1 ? L.signInOther : x)) : L.steps);
-  const idNote = (L) => (otherLogin ? `${L.username}: ${otherLogin}` : setup ? L.staffIdNote : L.staffIdNoteNoAccount);
   const trainingUrl = `${dashboardUrl}#/training`;
-  const subject = "Welcome to AIThoth: your staff ID and staff code · 欢迎加入 AIThoth：员工编号和员工码";
+  const otherLogin = setup && setup.login && normLogin(setup.login) !== normLogin(staffId) ? setup.login : null;
+  const steps = welcomeSteps(setup, otherLogin);
+  const subject = setup ? "Welcome to AIThoth: your egodash login and staff code" : "Welcome to AIThoth: your staff ID and staff code";
+  const help = replyTo ? "Questions? Reply to this email or ask your Lead." : "Questions? Ask your Lead.";
 
-  const text = ["en", "zh"]
-    .map((lang) => {
-      const L = WELCOME_TEXT[lang];
-      const lines = [L.hello(name), "", L.intro, "", `${L.staffId}: ${staffId}`, `  ${idNote(L)}`, ""];
-      if (pin) lines.push(`${L.code}: ${pin}`, `  ${L.codeNote}`, "");
-      else lines.push(L.noCode, "");
-      if (setup) {
-        lines.push(`${L.setTitle}:`, `  ${setup.url}`, `  ${L.setNote(exp[lang])}`, "");
-        lines.push(`${L.links}: ${dashboardUrl}`, `${L.training}: ${trainingUrl}`, "");
-      }
-      lines.push(`${L.first}:`, ...stepsFor(L).map((s, i) => `  ${i + 1}. ${s}`), "");
-      if (setup) lines.push(L.expired);
-      lines.push(L.questions(!!replyTo));
-      return lines.join("\n");
-    })
-    .join("\n\n————————————————————\n\n");
+  const text = [
+    `Hello ${name},`,
+    "",
+    "Welcome to the AIThoth data collection team. Here is everything you need for your first shift.",
+    "",
+    `Staff ID:   ${staffId}${otherLogin ? "" : setup ? "   (also your egodash username)" : ""}`,
+    ...(otherLogin ? [`egodash username:   ${otherLogin}`] : []),
+    pin ? `Staff code: ${pin}   (unlocks the station's back screen; not your egodash password)` : "Staff code: your Lead will give it to you",
+    "",
+    ...(setup ? [`Set your egodash password. One-time link, valid until ${exp}:`, setup.url, ""] : []),
+    "Your first steps:",
+    ...steps.map(([t, d], i) => `  ${i + 1}. ${t}. ${d}`),
+    "",
+    ...(setup ? [`egodash:  ${dashboardUrl}`, `Training: ${trainingUrl}`, ""] : []),
+    "Keep your staff code to yourself and never write it on the station: every take you record carries your name.",
+    "",
+    help,
+    ...(setup ? ["Link expired? Ask your Lead to send this email again."] : []),
+    "",
+    "egodash · AIThoth",
+  ].join("\n");
 
-  const box = "border:1px solid #d9dde3;border-radius:10px;padding:14px 16px;margin:0 0 12px 0;background:#f7f8fa";
-  const label = "font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#5b6472;margin:0 0 4px 0";
-  const big = "font-family:Menlo,Consolas,monospace;font-size:26px;font-weight:700;letter-spacing:.12em;color:#111;margin:0";
-  const note = "font-size:13px;color:#4a5260;margin:6px 0 0 0;line-height:1.45";
-  const section = (lang) => {
-    const L = WELCOME_TEXT[lang];
-    const steps = stepsFor(L).map((s) => `<li style="margin:0 0 6px 0">${esc(s)}</li>`).join("");
-    return `<div lang="${lang === "zh" ? "zh-CN" : "en"}" style="margin:0 0 8px 0">
-<p style="margin:0 0 10px 0;font-size:15px">${esc(L.hello(name))}</p>
-<p style="margin:0 0 16px 0;font-size:15px;line-height:1.5">${esc(L.intro)}</p>
-<div style="${box}"><p style="${label}">${esc(L.staffId)}</p><p style="${big}">${esc(staffId)}</p><p style="${note}">${esc(idNote(L))}</p></div>
-${
-  pin
-    ? `<div style="${box}"><p style="${label}">${esc(L.code)}</p><p style="${big}">${esc(pin)}</p><p style="${note}">${esc(L.codeNote)}</p></div>`
-    : `<p style="${note}">${esc(L.noCode)}</p>`
-}
+  const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  const MONO = "'SFMono-Regular',Menlo,Consolas,'Liberation Mono',monospace";
+  const INK = "#0b1020";
+  const MUTED = "#5b6178";
+  const ACCENT = "#7c5cff";
+  const label = `font:700 11px/1 ${FONT};letter-spacing:.14em;text-transform:uppercase;color:#8a8fa8;margin:0 0 10px 0`;
+  const tileNote = `font:400 12px/1.45 ${FONT};color:${MUTED};margin:10px 0 0 0`;
+  const digits = pin
+    ? [...String(pin)]
+        .map(
+          (c) =>
+            `<td style="padding:0 6px 0 0"><div style="width:36px;height:44px;line-height:44px;text-align:center;border-radius:9px;background:#f1eeff;border:1px solid #ddd5ff;font:700 22px/44px ${MONO};color:#3a2a8c">${esc(c)}</div></td>`,
+        )
+        .join("")
+    : "";
+  const tile = (inner) =>
+    `<td class="tile" valign="top" width="50%" style="padding:6px"><div style="border:1px solid #e6e8f0;border-radius:14px;padding:16px 18px;background:#fbfbfe;min-height:124px">${inner}</div></td>`;
+  const idTile = tile(
+    `<p style="${label}">Staff ID</p><p style="font:800 24px/1.1 ${MONO};color:${INK};margin:0;letter-spacing:.04em">${esc(staffId)}</p>` +
+      `<p style="${tileNote}">${otherLogin ? `egodash username: <b>${esc(otherLogin)}</b>` : setup ? "Also your egodash username" : "On every take you record"}</p>`,
+  );
+  const codeTile = tile(
+    `<p style="${label}">Staff code</p>` +
+      (pin
+        ? `<table role="presentation" cellpadding="0" cellspacing="0"><tr>${digits}</tr></table><p style="${tileNote}">Unlocks the station's back screen. Not your egodash password.</p>`
+        : `<p style="${tileNote}">Your Lead will give you your 4-digit code.</p>`),
+  );
+  const button = setup
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:22px 0 8px 0"><tr><td bgcolor="${ACCENT}" style="border-radius:10px;background:${ACCENT};background-image:linear-gradient(135deg,#8b6dff,#5b3df5)">` +
+      `<a href="${esc(setup.url)}" style="display:inline-block;padding:14px 26px;font:700 15px/1 ${FONT};color:#ffffff;text-decoration:none;border-radius:10px">Set my password &rarr;</a></td></tr></table>` +
+      `<p style="font:400 12px/1.5 ${FONT};color:${MUTED};margin:0">One-time link, valid until ${esc(exp)}.</p>`
+    : "";
+  const stepRows = steps
+    .map(
+      ([t, d], i) =>
+        `<tr><td valign="top" width="34" style="padding:0 0 14px 0"><div style="width:24px;height:24px;line-height:24px;border-radius:12px;background:${INK};color:#ffffff;text-align:center;font:700 12px/24px ${FONT}">${i + 1}</div></td>` +
+        `<td valign="top" style="padding:2px 0 14px 0;font:400 14px/1.5 ${FONT};color:${MUTED}"><b style="color:${INK}">${esc(t)}.</b> ${esc(d)}</td></tr>`,
+    )
+    .join("");
+  const pill = (href, text) =>
+    `<a href="${esc(href)}" style="display:inline-block;margin:0 8px 8px 0;padding:10px 16px;border:1px solid #d9dcea;border-radius:999px;font:600 13px/1 ${FONT};color:${INK};text-decoration:none">${text}</a>`;
+
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(subject)}</title>
+<style>@media (max-width:520px){.tile{display:block!important;width:100%!important}.tile div{min-height:0!important}.pad{padding-left:20px!important;padding-right:20px!important}}</style></head>
+<body style="margin:0;padding:0;background:#eceef5">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eceef5">Your staff ID${pin ? ", staff code" : ""}${setup ? " and a link to set your egodash password" : ""}.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#eceef5" style="background:#eceef5"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px">
+<tr><td class="pad" bgcolor="${INK}" style="background:${INK};background-image:linear-gradient(135deg,#0b1020 0%,#1a1650 58%,#3a1f86 100%);border-radius:18px 18px 0 0;padding:30px 34px 34px 34px">
+<p style="font:800 12px/1 ${FONT};letter-spacing:.34em;color:#b3a6ff;margin:0">EGODASH</p>
+<p style="font:800 28px/1.2 ${FONT};color:#ffffff;margin:22px 0 0 0">Welcome aboard, ${esc(name)}.</p>
+<p style="font:400 15px/1.55 ${FONT};color:#c8cae0;margin:10px 0 0 0">You're joining the AIThoth data collection team. Here is everything you need for your first shift.</p>
+</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:26px 28px 8px 28px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>${idTile}${codeTile}</tr></table>
+</td></tr>
 ${
   setup
-    ? `<div style="${box}"><p style="${label}">${esc(L.setTitle)}</p>
-<p style="margin:8px 0"><a href="${esc(setup.url)}" style="display:inline-block;background:#2f5bea;color:#fff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px">${esc(L.setButton)}</a></p>
-<p style="${note}">${esc(L.setNote(exp[lang]))}</p></div>
-<p style="font-size:14px;margin:0 0 4px 0">${esc(L.links)}: <a href="${esc(dashboardUrl)}">${esc(dashboardUrl)}</a></p>
-<p style="font-size:14px;margin:0 0 14px 0">${esc(L.training)}: <a href="${esc(trainingUrl)}">${esc(trainingUrl)}</a></p>`
+    ? `<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:18px 34px 6px 34px">
+<p style="font:800 18px/1.3 ${FONT};color:${INK};margin:0">Set your egodash password</p>
+<p style="font:400 14px/1.55 ${FONT};color:${MUTED};margin:6px 0 0 0">egodash is where you see how your takes did and do your Training.</p>
+${button}
+</td></tr>`
     : ""
 }
-<p style="font-size:15px;font-weight:600;margin:14px 0 6px 0">${esc(L.first)}</p>
-<ol style="margin:0 0 12px 20px;padding:0;font-size:14px;line-height:1.5">${steps}</ol>
-${setup ? `<p style="${note}">${esc(L.expired)}</p>` : ""}
-<p style="${note}">${esc(L.questions(!!replyTo))}</p>
-</div>`;
-  };
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
-<body style="margin:0;padding:0;background:#ffffff">
-<div style="max-width:560px;margin:0 auto;padding:24px 18px;font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#1d2330">
-<p style="font-size:13px;font-weight:700;letter-spacing:.08em;color:#2f5bea;margin:0 0 18px 0">EGODASH · AITHOTH</p>
-${section("en")}
-<hr style="border:none;border-top:1px solid #d9dde3;margin:22px 0">
-${section("zh")}
-</div></body></html>`;
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:24px 34px 6px 34px">
+<div style="border-top:1px solid #eceef5;padding-top:22px"><p style="font:800 18px/1.3 ${FONT};color:${INK};margin:0 0 16px 0">Your first steps</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${stepRows}</table></div>
+${setup ? `<div style="padding:4px 0 6px 0">${pill(dashboardUrl, "Open egodash &rarr;")}${pill(trainingUrl, "Start Training &rarr;")}</div>` : ""}
+</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:14px 34px 30px 34px">
+<div style="border-radius:12px;background:#fff7e6;border:1px solid #ffe2a8;padding:12px 16px;font:400 13px/1.5 ${FONT};color:#6b4a00">Keep your staff code to yourself and never write it on the station: every take you record carries your name.</div>
+</td></tr>
+<tr><td class="pad" bgcolor="#f6f7fb" style="background:#f6f7fb;border-radius:0 0 18px 18px;padding:18px 34px 22px 34px;font:400 12px/1.6 ${FONT};color:#7a7f95">
+${esc(help)}${setup ? "<br>Link expired? Ask your Lead to send this email again." : ""}<br><span style="color:#a3a7bb">egodash &middot; AIThoth</span>
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
 
   return { subject, text, html };
 }

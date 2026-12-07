@@ -112,7 +112,7 @@ export function WelcomeResultView({ result, onDone, onChanged }: { result: Onboa
           <Row tone="off" title="Not emailed (not asked for)" />
         ) : r.email.ok ? (
           <Row tone="ok" title={`Welcome email sent to ${r.email.to}`}>
-            {when(r.email.at)}, in English and 中文.
+            {when(r.email.at)}.
           </Row>
         ) : (
           <Row tone="err" title={r.email.held ? "Welcome email held back" : "Welcome email not sent"}>
@@ -212,7 +212,7 @@ export function WelcomeDialog({
             <input type="checkbox" className="mt-1" checked={send} onChange={(e) => setSend(e.target.checked)} />
             <span>
               Email their details
-              <span className="block text-text-dim">Staff ID, staff code, setup link, egodash and Training links, in English and 中文.</span>
+              <span className="block text-text-dim">Staff ID, staff code, setup link, egodash and Training links.</span>
             </span>
           </label>
           {!emailReady && <Note kind="warn">Email is not set up on ego-registry yet: you will get the message to copy instead.</Note>}
