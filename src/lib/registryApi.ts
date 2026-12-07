@@ -127,6 +127,9 @@ async function req<T>(
   return body as T;
 }
 
+/** The same authenticated request, for the other clients of this Worker (trainingApi.ts). */
+export const registryRequest = req;
+
 export type AccountRole = "dev" | "lead" | "client" | "operator";
 
 /** A dashboard account as the Worker shows it (never a salt, proof or invite code). */

@@ -4,6 +4,7 @@ import { useAuth } from "../context/Auth";
 import { fetchStats } from "../lib/projectsApi";
 import { summarise, type StatsDoc } from "../lib/performance";
 import { PersonDashboard } from "../components/PersonDashboard";
+import { MyTrainingCard } from "../components/training/MyTrainingCard";
 
 /**
  * An operator's own dashboard: hours and takes against target, which takes
@@ -56,6 +57,7 @@ export function MyPage() {
           ))}
         </div>
       </div>
+      <MyTrainingCard />
       {error && <div className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">{error}</div>}
       {!doc && !error && (
         <div className="flex items-center gap-2 text-sm text-text-muted">

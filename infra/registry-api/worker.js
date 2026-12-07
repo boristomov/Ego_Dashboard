@@ -1176,6 +1176,221 @@ async function readAckDocs(env, stations) {
 }
 
 // ---------------------------------------------------------------------------
+// Training: who has worked through which lesson
+// ---------------------------------------------------------------------------
+//
+// The lessons themselves live in the dashboard bundle (src/lib/training); this
+// stores only what each person has passed, and works out which courses each
+// person must do. One document, CAS-written like the flags:
+//
+//   _registry/training.json  {schemaVersion, generatedAt, people: {<key>: {
+//     key, operatorId, accountId, name, role, updatedAt,
+//     lessons: {"<courseId>/<lessonId>": {at, version, correct, total, attempts}},
+//     resets: [{courseId, by, at}]}}}
+//
+// A person is keyed by their Staff id (an operator account, or a Lead or Dev
+// linked to Staff), else by their account ("acct:<id>"). Everyone records only
+// their own passes; Leads and Devs read everyone's and can ask for a retake.
+// `version` is the lesson's content version as the bundle computed it: a pass
+// on an older version shows as "review again", never as done.
+//
+// Required: "basics" for every active person in Staff, and "project:<id>" for
+// each active project the person has a personal assignment to or whose sites
+// include the person's site.
+
+const TRAINING_KEY_DEFAULT = "_registry/training.json";
+export const TRAINING_COURSE_RE = /^(basics|project:[a-z0-9][a-z0-9-]{0,40})$/;
+export const TRAINING_LESSON_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const TRAINING_MAX_PEOPLE = 5000;
+const TRAINING_MAX_LESSONS = 400;
+// Roles whose passes are kept (a client can read the course, not be tracked).
+export const TRAINING_TRACKED_ROLES = ["dev", "lead", "operator"];
+
+export function trainingKey(who) {
+  return who.op ? String(who.op) : `acct:${who.sub}`;
+}
+
+/** The courses a person in Staff must complete. */
+export function requiredCourses(registry, operator) {
+  if (!operator || operator.state !== "active") return [];
+  const out = ["basics"];
+  const mine = (registry.assignments || []).filter(
+    (a) => a.state === "active" && a.target?.kind === "operator" && a.target.operatorId === operator.id,
+  );
+  for (const p of registry.projects || []) {
+    if (p.state !== "active") continue;
+    const atSite = Array.isArray(p.sites) && p.sites.includes(operator.site);
+    const assigned = mine.some((a) => a.projectId === p.id || (a.taskId && (p.taskIds || []).includes(a.taskId)));
+    if (atSite || assigned) out.push(`project:${p.id}`);
+  }
+  return out;
+}
+
+/** What a project's training needs, and nothing else (no storage, docs or client accounts). */
+export function trainingProject(p, registry) {
+  const tasks = new Map((registry.tasks || []).map((t) => [t.id, t]));
+  return {
+    id: p.id,
+    name: p.name,
+    client: p.client?.name || null,
+    description: p.description || null,
+    state: p.state,
+    sites: p.sites || [],
+    rules: p.rules || {},
+    version: p.version || 1,
+    tasks: (p.taskIds || [])
+      .map((id) => tasks.get(id))
+      .filter((t) => t && t.state !== "retired")
+      .map((t) => ({ id: t.id, name: t.name, nameZh: t.i18n?.zh?.name || null })),
+  };
+}
+
+/** Projects a caller may read the training for: a client only its own. */
+export function trainingProjects(registry, who) {
+  return (registry.projects || [])
+    .filter((p) => p.state === "active")
+    .filter((p) => who.role !== "client" || (who.projects || []).includes(p.id))
+    .map((p) => trainingProject(p, registry));
+}
+
+/** Record one passed lesson for the caller. Pure, for the tests. */
+export function applyTrainingPass(doc, who, operator, body, nowIso) {
+  const courseId = String(body?.courseId || "");
+  const lessonId = String(body?.lessonId || "");
+  if (!TRAINING_COURSE_RE.test(courseId)) throw new HttpError(400, "courseId must be basics or project:<id>");
+  if (!TRAINING_LESSON_RE.test(lessonId)) throw new HttpError(400, "lessonId: lower-case letters, digits and dashes");
+  const version = String(body?.version ?? "").slice(0, 40);
+  if (!version) throw new HttpError(400, "version is required");
+  const int = (v, max) => Math.max(0, Math.min(max, Math.floor(Number(v) || 0)));
+  const total = int(body?.total, 100);
+  const correct = Math.min(total, int(body?.correct, 100));
+  if (!total || correct < total) throw new HttpError(400, "a lesson is passed with every answer right");
+  const key = trainingKey(who);
+  const people = { ...(doc.people || {}) };
+  if (!people[key] && Object.keys(people).length >= TRAINING_MAX_PEOPLE) throw new HttpError(507, "training store is full");
+  const prev = people[key] || { key, lessons: {} };
+  const lessons = { ...(prev.lessons || {}) };
+  const id = `${courseId}/${lessonId}`;
+  if (!lessons[id] && Object.keys(lessons).length >= TRAINING_MAX_LESSONS) throw new HttpError(507, "too many lessons recorded");
+  const pass = { at: nowIso, version, correct, total, attempts: Math.max(1, int(body?.attempts, 1000)) };
+  lessons[id] = pass;
+  people[key] = {
+    ...prev,
+    key,
+    operatorId: who.op || null,
+    accountId: who.sub,
+    name: operator?.name || who.name || who.sub,
+    role: who.role,
+    updatedAt: nowIso,
+    lessons,
+  };
+  return { doc: { ...doc, schemaVersion: 1, generatedAt: nowIso, people }, pass, person: people[key] };
+}
+
+/** A Lead asks for a retake: the person's passes in that course (or all) are cleared. */
+export function applyTrainingReset(doc, key, courseId, actor, nowIso) {
+  if (courseId != null && !TRAINING_COURSE_RE.test(String(courseId))) throw new HttpError(400, "courseId must be basics or project:<id>");
+  const person = doc.people?.[key];
+  if (!person) throw new HttpError(404, "nothing recorded for that person");
+  const lessons = Object.fromEntries(
+    Object.entries(person.lessons || {}).filter(([id]) => courseId != null && !id.startsWith(`${courseId}/`)),
+  );
+  const cleared = Object.keys(person.lessons || {}).length - Object.keys(lessons).length;
+  const resets = [...(person.resets || []), { courseId: courseId ?? null, by: actor, at: nowIso }].slice(-50);
+  const people = { ...doc.people, [key]: { ...person, lessons, resets, updatedAt: nowIso } };
+  return { doc: { ...doc, schemaVersion: 1, generatedAt: nowIso, people }, cleared };
+}
+
+/**
+ * Everyone a Lead should see: each person in Staff who is not retired (with
+ * whether they can sign in to do the course), then accounts with passes that
+ * are not linked to Staff.
+ */
+export function trainingTeam(doc, registry, accountsDoc) {
+  const people = doc.people || {};
+  const accounts = Object.values(accountsDoc?.accounts || {});
+  const out = (registry.operators || [])
+    .filter((o) => o.state !== "retired")
+    .map((o) => {
+      const acct = accounts.find((a) => a.operatorId === o.id && !a.disabled);
+      const rec = people[o.id];
+      return {
+        key: o.id,
+        operatorId: o.id,
+        name: o.name,
+        code: o.code || null,
+        site: o.site || null,
+        staffRole: o.role || "operator",
+        state: o.state,
+        account: acct ? { id: acct.id, role: acct.role, hasPassword: !!acct.proofHash } : null,
+        required: requiredCourses(registry, o),
+        lessons: rec?.lessons || {},
+        resets: rec?.resets || [],
+        updatedAt: rec?.updatedAt || null,
+      };
+    });
+  for (const rec of Object.values(people)) {
+    if (rec.operatorId && out.some((p) => p.operatorId === rec.operatorId)) continue;
+    if (!rec.operatorId && !Object.keys(rec.lessons || {}).length) continue;
+    out.push({
+      key: rec.key,
+      operatorId: rec.operatorId || null,
+      name: rec.name || rec.accountId || rec.key,
+      code: null,
+      site: null,
+      staffRole: null,
+      state: rec.operatorId ? "retired" : null,
+      account: { id: rec.accountId || null, role: rec.role || null, hasPassword: true },
+      required: [],
+      lessons: rec.lessons || {},
+      resets: rec.resets || [],
+      updatedAt: rec.updatedAt || null,
+    });
+  }
+  return out;
+}
+
+async function readTraining(env) {
+  const key = env.TRAINING_KEY || TRAINING_KEY_DEFAULT;
+  const cfg = s3Config(env, key);
+  const res = await s3Fetch({ method: "GET", ...cfg });
+  const empty = () => ({ schemaVersion: 1, generatedAt: null, people: {} });
+  if (res.status === 404) return { doc: empty(), etag: null };
+  if (res.status === 403) {
+    // This key has no ListBucket, so a document not created yet reads as 403
+    // (see README, "create the documents empty"). Create it, create-only: a
+    // 412 means it exists and the 403 was real, and nothing is overwritten.
+    await res.arrayBuffer().catch(() => null);
+    const put = await writeRegistry(env, empty(), null, key);
+    if (put.ok) return { doc: empty(), etag: put.headers.get("etag") };
+    throw new HttpError(502, `training read failed (S3 403; create answered ${put.status})`);
+  }
+  if (!res.ok) throw new HttpError(502, `training read failed (S3 ${res.status})`);
+  try {
+    const doc = JSON.parse(await res.text());
+    doc.people = doc.people || {};
+    return { doc, etag: res.headers.get("etag") };
+  } catch {
+    throw new HttpError(500, "stored training progress is not valid JSON; restore a prior S3 version");
+  }
+}
+
+async function casTraining(env, mutate) {
+  const key = env.TRAINING_KEY || TRAINING_KEY_DEFAULT;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const { doc, etag } = await readTraining(env);
+    const { next, result } = mutate(doc);
+    const put = await writeRegistry(env, next, etag, key);
+    if (put.ok) return result;
+    lastStatus = put.status;
+    if (put.status !== 412 && put.status !== 409) throw new HttpError(502, `store rejected training write (S3 ${put.status})`);
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1) + Math.random() * 40));
+  }
+  throw new HttpError(503, `training too contended (last S3 ${lastStatus})`);
+}
+
+// ---------------------------------------------------------------------------
 // Authentication
 // ---------------------------------------------------------------------------
 //
@@ -1279,7 +1494,13 @@ async function verifyToken(token, env) {
     if (!claims.sub || claims.kind === "project-client") return null;
     // Tokens minted before roles existed were all admins: they get Lead
     // rights until they expire (12 h), never Dev.
-    return { sub: claims.sub, role: ROLES.includes(claims.role) ? claims.role : "lead", op: claims.op || null, name: claims.name || null };
+    return {
+      sub: claims.sub,
+      role: ROLES.includes(claims.role) ? claims.role : "lead",
+      op: claims.op || null,
+      name: claims.name || null,
+      projects: Array.isArray(claims.projects) ? claims.projects : [],
+    };
   } catch {
     return null;
   }
@@ -1527,6 +1748,7 @@ export default {
               staffCodes: cfg.bucket ? `s3://${cfg.bucket}/${env.ACCESS_KEY || ACCESS_KEY_DEFAULT}` : null,
               flags: cfg.bucket ? `s3://${cfg.bucket}/${env.FLAGS_KEY || FLAGS_KEY_DEFAULT}` : null,
               feedback: cfg.bucket ? `s3://${cfg.bucket}/${env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT}` : null,
+              training: cfg.bucket ? `s3://${cfg.bucket}/${env.TRAINING_KEY || TRAINING_KEY_DEFAULT}` : null,
             signable: !!(cfg.accessKeyId && cfg.secretAccessKey && cfg.region),
             auth: {
               cloudflareAccess: !!(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD),
@@ -1620,7 +1842,7 @@ export default {
         if (request.method !== "GET" && request.method !== "HEAD") {
           return json({ error: "View as is read-only: switch back to Dev to change anything" }, 403, cors);
         }
-        who = { ...who, role: view.role, op: view.op, viewAs: true };
+        who = { ...who, role: view.role, op: view.op, projects: view.projects, viewAs: true };
       }
       // Provenance records name the account, as they always have.
       const actor = who.sub;
@@ -1640,6 +1862,58 @@ export default {
         const stale = a && (a.role !== who.role || (a.operatorId || null) !== (who.op || null));
         const fresh = stale ? { token: await mintToken(a.id, env, tokenClaims(a)) } : {};
         return json({ ...(a ? publicAccount(a) : { id: who.sub, login: who.sub, role: who.role, name: who.sub }), ...fresh }, 200, cors);
+      }
+
+      // Training (see "Training" above): every signed-in role reads its own
+      // progress and the projects' rules; staff record their own passes.
+      if (path === "/training" && request.method === "GET") {
+        const [{ registry }, { doc }] = await Promise.all([readRegistry(env), readTraining(env)]);
+        const operator = who.op ? registry.operators.find((o) => o.id === who.op) || null : null;
+        const rec = doc.people[trainingKey(who)] || null;
+        return json(
+          {
+            person: {
+              key: trainingKey(who),
+              name: operator?.name || who.name || who.sub,
+              operatorId: who.op || null,
+              site: operator?.site || null,
+              tracked: TRAINING_TRACKED_ROLES.includes(who.role),
+              lessons: rec?.lessons || {},
+              resets: rec?.resets || [],
+            },
+            required: requiredCourses(registry, operator),
+            projects: trainingProjects(registry, who),
+          },
+          200,
+          cors,
+        );
+      }
+      if (path === "/training/pass" && request.method === "POST") {
+        requireRole(who, TRAINING_TRACKED_ROLES);
+        const body = await request.json().catch(() => null);
+        if (!body) return json({ error: "body is not valid JSON" }, 400, cors);
+        const { registry } = await readRegistry(env);
+        const operator = who.op ? registry.operators.find((o) => o.id === who.op) || null : null;
+        const result = await casTraining(env, (doc) => {
+          const r = applyTrainingPass(doc, who, operator, body, new Date().toISOString());
+          return { next: r.doc, result: r };
+        });
+        return json({ ok: true, pass: result.pass, lessons: result.person.lessons }, 200, cors);
+      }
+      if (path === "/training/team" && request.method === "GET") {
+        requireRole(who, ["dev", "lead"]);
+        const [{ registry }, { doc }, { doc: accountsDoc }] = await Promise.all([readRegistry(env), readTraining(env), readAccounts(env)]);
+        return json({ people: trainingTeam(doc, registry, accountsDoc), projects: trainingProjects(registry, who) }, 200, cors);
+      }
+      if (path === "/training/reset" && request.method === "POST") {
+        requireRole(who, ["dev", "lead"]);
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body.key !== "string") return json({ error: "key is required" }, 400, cors);
+        const cleared = await casTraining(env, (doc) => {
+          const r = applyTrainingReset(doc, body.key, body.courseId ?? null, actor, new Date().toISOString());
+          return { next: r.doc, result: r.cleared };
+        });
+        return json({ ok: true, key: body.key, courseId: body.courseId ?? null, cleared }, 200, cors);
       }
 
       if (path === "/accounts" && request.method === "GET") {

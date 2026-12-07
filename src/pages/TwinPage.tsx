@@ -16,7 +16,7 @@ const SCREEN_H = 1080;
 const BASE = (
   (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL || "/"
 ).replace(/\/?$/, "/");
-const TWIN_URL = `${BASE}twin/`;
+export const TWIN_URL = `${BASE}twin/`;
 
 interface BuildInfo {
   commit: string;
@@ -129,7 +129,7 @@ export function TwinPage() {
   );
 }
 
-function ScaledScreen({ src }: { src: string }) {
+export function ScaledScreen({ src }: { src: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.5);
 

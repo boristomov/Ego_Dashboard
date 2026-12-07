@@ -42,6 +42,11 @@ import worker, {
   feedbackStations,
   mergeFeedbackAcks,
   FEEDBACK_ID_RE,
+  requiredCourses,
+  trainingProjects,
+  applyTrainingPass,
+  applyTrainingReset,
+  trainingTeam,
 } from "./worker.js";
 
 let passed = 0;
@@ -837,6 +842,185 @@ await checkAsync("feedback: routes store an image, an item, and merge station ac
     put("_registry/accounts.json", { schemaVersion: 1, accounts: { boris: { id: "boris", login: "b@x", role: "dev", name: "Boris", operatorId: "op-z" } } });
     const me = await (await call("/me", { headers: asOp }, dev)).json();
     eq([me.role, typeof me.token], ["dev", "string"], "/me ignores View as and re-issues a token carrying the new Staff link");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// Training
+// ---------------------------------------------------------------------------
+
+const TR_REG = {
+  operators: [
+    { id: "op-a", name: "Ana", code: "MY-001", site: "Malaysia", state: "active" },
+    { id: "op-b", name: "Bo", code: "BEI-001", site: "Beijing", state: "active", role: "lead" },
+    { id: "op-r", name: "Retired", code: "MY-009", site: "Malaysia", state: "retired" },
+  ],
+  tasks: [{ id: "t-dish", name: "Washing Dishes", state: "active", i18n: { zh: { name: "洗碗" } } }],
+  projects: [
+    { id: "wirestock-my", name: "Wirestock MY", state: "active", sites: ["Malaysia"], taskIds: ["t-dish"], rules: { durationSec: { min: 60, max: 1200 } }, version: 3, client: { name: "Wirestock", accountIds: ["c1"] }, storage: { rawPrefix: "p/wirestock-my/" } },
+    { id: "lab", name: "Lab", state: "active", sites: [], taskIds: [] },
+    { id: "old", name: "Old", state: "closed", sites: ["Malaysia"] },
+  ],
+  assignments: [
+    { id: "as-1", target: { kind: "operator", operatorId: "op-b" }, projectId: "lab", state: "active" },
+    { id: "as-2", target: { kind: "operator", operatorId: "op-a" }, projectId: "lab", state: "retired" },
+  ],
+};
+
+check("training: required courses follow site and personal assignments", () => {
+  eq(requiredCourses(TR_REG, TR_REG.operators[0]), ["basics", "project:wirestock-my"], "Malaysia: basics + Wirestock MY; a retired assignment and a closed project don't count");
+  eq(requiredCourses(TR_REG, TR_REG.operators[1]), ["basics", "project:lab"], "Beijing lead assigned to Lab");
+  eq(requiredCourses(TR_REG, TR_REG.operators[2]), [], "retired: nothing");
+  eq(requiredCourses(TR_REG, null), [], "no Staff link: nothing required");
+});
+
+check("training: projects shown without storage or client accounts, a client sees only its own", () => {
+  const all = trainingProjects(TR_REG, { role: "operator" });
+  eq(all.map((p) => p.id), ["wirestock-my", "lab"], "active only");
+  eq([all[0].client, all[0].tasks, all[0].storage, all[0].version], ["Wirestock", [{ id: "t-dish", name: "Washing Dishes", nameZh: "洗碗" }], undefined, 3], "trimmed");
+  eq(trainingProjects(TR_REG, { role: "client", projects: ["wirestock-my"] }).map((p) => p.id), ["wirestock-my"], "client: its own");
+  eq(trainingProjects(TR_REG, { role: "client", projects: [] }).length, 0, "client with none");
+});
+
+check("training: a pass is recorded for the caller, all answers right", () => {
+  const who = { sub: "acct-ana", role: "operator", op: "op-a", name: "Ana" };
+  const empty = { schemaVersion: 1, people: {} };
+  const body = { courseId: "basics", lessonId: "stop-not-cancel", version: "v2", correct: 3, total: 3, attempts: 2 };
+  const r = applyTrainingPass(empty, who, TR_REG.operators[0], body, T0);
+  eq(Object.keys(r.doc.people), ["op-a"], "keyed by Staff id");
+  eq(r.doc.people["op-a"].lessons["basics/stop-not-cancel"], { at: T0, version: "v2", correct: 3, total: 3, attempts: 2 }, "pass stored");
+  eq(r.doc.people["op-a"].name, "Ana", "name from Staff");
+  rejects(() => applyTrainingPass(empty, who, null, { ...body, correct: 2 }, T0), 400, "every answer right");
+  rejects(() => applyTrainingPass(empty, who, null, { ...body, courseId: "hack/../x" }, T0), 400, "courseId");
+  rejects(() => applyTrainingPass(empty, who, null, { ...body, lessonId: "Bad Id" }, T0), 400, "lessonId");
+  rejects(() => applyTrainingPass(empty, who, null, { ...body, version: "" }, T0), 400, "version");
+  const dev = applyTrainingPass(empty, { sub: "boris", role: "dev", op: null, name: "Boris" }, null, { ...body, courseId: "project:wirestock-my" }, T0);
+  eq(Object.keys(dev.doc.people), ["acct:boris"], "no Staff link: keyed by account");
+});
+
+check("training: a reset clears one course or all, and is remembered", () => {
+  let doc = { people: {} };
+  const who = { sub: "acct-ana", role: "operator", op: "op-a", name: "Ana" };
+  for (const [c, l] of [["basics", "a"], ["basics", "b"], ["project:lab", "c"]]) {
+    doc = applyTrainingPass(doc, who, null, { courseId: c, lessonId: l, version: "1", correct: 1, total: 1 }, T0).doc;
+  }
+  const one = applyTrainingReset(doc, "op-a", "basics", "lead1", T0);
+  eq([one.cleared, Object.keys(one.doc.people["op-a"].lessons)], [2, ["project:lab/c"]], "basics cleared");
+  eq(one.doc.people["op-a"].resets, [{ courseId: "basics", by: "lead1", at: T0 }], "reset logged");
+  eq(applyTrainingReset(doc, "op-a", null, "lead1", T0).cleared, 3, "all cleared");
+  rejects(() => applyTrainingReset(doc, "op-zz", "basics", "lead1", T0), 404, "nothing recorded");
+});
+
+check("training: the team view lists Staff with their requirements, then other accounts", () => {
+  const doc = {
+    people: {
+      "op-a": { key: "op-a", operatorId: "op-a", lessons: { "basics/a": { at: T0, version: "1" } } },
+      "acct:boris": { key: "acct:boris", accountId: "boris", name: "Boris", role: "dev", lessons: { "basics/a": { at: T0, version: "1" } } },
+      "acct:empty": { key: "acct:empty", accountId: "empty", lessons: {} },
+    },
+  };
+  const accounts = { accounts: { ana: { id: "ana", role: "operator", operatorId: "op-a", proofHash: "h" } } };
+  const team = trainingTeam(doc, TR_REG, accounts);
+  eq(team.map((p) => p.key), ["op-a", "op-b", "acct:boris"], "retired Staff and empty accounts left out");
+  eq([team[0].account, team[0].required, Object.keys(team[0].lessons)], [{ id: "ana", role: "operator", hasPassword: true }, ["basics", "project:wirestock-my"], ["basics/a"]], "Ana");
+  eq(team[1].account, null, "Bo has no account: cannot sign in to train");
+});
+
+await checkAsync("training: routes for an operator, a client, a Lead and View as", async () => {
+  const store = new Map();
+  let n = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    const key = decodeURIComponent(new URL(String(u)).pathname.slice(1));
+    const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    const have = store.get(key);
+    if (init.method === "PUT") {
+      if (h["if-none-match"] === "*" && have) return new Response("", { status: 412 });
+      if (h["if-match"] && (!have || have.etag !== h["if-match"])) return new Response("", { status: 412 });
+      store.set(key, { body: new TextEncoder().encode(String(init.body)), etag: `"e${++n}"` });
+      return new Response("", { status: 200 });
+    }
+    if (!have) return new Response("<Error/>", { status: 404 });
+    return new Response(have.body, { status: 200, headers: { etag: have.etag } });
+  };
+  try {
+    const secret = "tr-secret";
+    const env = { SESSION_SECRET: secret, REGISTRY_BUCKET: "b", AWS_REGION: "us-west-2", AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK" };
+    const b64 = (x) => Buffer.from(x).toString("base64url");
+    const mint = async (claims) => {
+      const payload = b64(JSON.stringify({ ...claims, exp: Math.floor(Date.now() / 1000) + 600 }));
+      const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return `${payload}.${b64(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(payload))))}`;
+    };
+    store.set("_registry/registry.json", { body: new TextEncoder().encode(JSON.stringify({ schemaVersion: 3, environments: [], assets: [], ...TR_REG })), etag: '"r1"' });
+    const op = await mint({ sub: "ana", role: "operator", op: "op-a", name: "Ana" });
+    const client = await mint({ sub: "c1", role: "client", name: "Client", projects: ["wirestock-my"] });
+    const lead = await mint({ sub: "lead1", role: "lead", name: "Lead" });
+    const dev = await mint({ sub: "boris", role: "dev", name: "Boris" });
+    const call = (path, init = {}, tok = op) =>
+      worker.fetch(new Request(`https://r.example${path}`, { ...init, headers: { authorization: `Bearer ${tok}`, ...(init.headers || {}) } }), env);
+    const post = (path, body, tok, headers = {}) => call(path, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } }, tok);
+
+    const mine = await (await call("/training")).json();
+    eq([mine.person.key, mine.person.tracked, mine.required, mine.projects.map((p) => p.id)], ["op-a", true, ["basics", "project:wirestock-my"], ["wirestock-my", "lab"]], "operator reads its own");
+    const pass = await post("/training/pass", { courseId: "basics", lessonId: "your-station", version: "abc", correct: 3, total: 3, attempts: 1 }, op);
+    eq(pass.status, 200, "operator records a pass");
+    eq(Object.keys((await (await call("/training")).json()).person.lessons), ["basics/your-station"], "and reads it back");
+    eq((await post("/training/pass", { courseId: "basics", lessonId: "x", version: "1", correct: 1, total: 1 }, client)).status, 403, "a client is not tracked");
+    const asClient = await (await call("/training", {}, client)).json();
+    eq([asClient.person.tracked, asClient.required, asClient.projects.map((p) => p.id)], [false, [], ["wirestock-my"]], "client reads its own project");
+    eq((await call("/training/team", {}, op)).status, 403, "operators cannot read the team");
+    const team = await (await call("/training/team", {}, lead)).json();
+    eq(team.people.map((p) => [p.key, Object.keys(p.lessons).length]), [["op-a", 1], ["op-b", 0]], "Lead sees Staff");
+    const asOp = { "x-view-as": "role=operator&op=op-a" };
+    eq((await (await call("/training", { headers: asOp }, dev)).json()).person.key, "op-a", "a Dev viewing as Ana sees Ana's progress");
+    eq((await post("/training/pass", { courseId: "basics", lessonId: "y", version: "1", correct: 1, total: 1 }, dev, asOp)).status, 403, "View as is read-only");
+    eq((await post("/training/reset", { key: "op-a", courseId: "basics" }, op)).status, 403, "operators cannot reset");
+    const reset = await (await post("/training/reset", { key: "op-a", courseId: "basics" }, lead)).json();
+    eq(reset.cleared, 1, "Lead resets the course");
+    eq(Object.keys((await (await call("/training")).json()).person.lessons), [], "cleared for Ana");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await checkAsync("training: a missing document (403 without ListBucket) is created, an unreadable one is not overwritten", async () => {
+  const store = new Map();
+  const realFetch = globalThis.fetch;
+  let forbidTraining = false;
+  globalThis.fetch = async (u, init = {}) => {
+    const key = decodeURIComponent(new URL(String(u)).pathname.slice(1));
+    const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    const have = store.get(key);
+    if (init.method === "PUT") {
+      if (h["if-none-match"] === "*" && have) return new Response("", { status: 412 });
+      if (h["if-match"] && (!have || have.etag !== h["if-match"])) return new Response("", { status: 412 });
+      store.set(key, { body: String(init.body), etag: `"x${store.size}"` });
+      return new Response("", { status: 200, headers: { etag: `"x${store.size}"` } });
+    }
+    // Like the real key: no ListBucket, so missing reads as 403.
+    if (!have || (forbidTraining && key === "_registry/training.json")) return new Response("<AccessDenied/>", { status: 403 });
+    return new Response(have.body, { status: 200, headers: { etag: have.etag } });
+  };
+  try {
+    const secret = "tr2";
+    const env = { SESSION_SECRET: secret, REGISTRY_BUCKET: "b", AWS_REGION: "us-west-2", AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK" };
+    const b64 = (x) => Buffer.from(x).toString("base64url");
+    const payload = b64(JSON.stringify({ sub: "ana", role: "operator", op: "op-a", name: "Ana", exp: Math.floor(Date.now() / 1000) + 600 }));
+    const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const tok = `${payload}.${b64(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(payload))))}`;
+    store.set("_registry/registry.json", { body: JSON.stringify({ schemaVersion: 3, environments: [], assets: [], ...TR_REG }), etag: '"r"' });
+    const call = (path, init = {}) => worker.fetch(new Request(`https://r.example${path}`, { ...init, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" } }), env);
+    eq((await call("/training")).status, 200, "first read creates the document");
+    eq(JSON.parse(store.get("_registry/training.json").body).people, {}, "empty");
+    eq((await call("/training/pass", { method: "POST", body: JSON.stringify({ courseId: "basics", lessonId: "a", version: "1", correct: 1, total: 1 }) })).status, 200, "and passes land in it");
+    const before = store.get("_registry/training.json").body;
+    forbidTraining = true;
+    eq((await call("/training")).status, 502, "a real 403 is an error");
+    eq(store.get("_registry/training.json").body, before, "and the stored progress is untouched");
   } finally {
     globalThis.fetch = realFetch;
   }

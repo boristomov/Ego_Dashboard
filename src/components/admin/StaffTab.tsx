@@ -16,6 +16,10 @@ import {
 } from "../../lib/registry";
 import { stationStatus, type StationHeartbeat } from "../../lib/stations";
 import { fetchStaffCodes, regenerateStaffCode, type StaffCodes } from "../../lib/registryApi";
+import { fetchTeamTraining, type TeamPerson } from "../../lib/trainingApi";
+import { allCourses } from "../../lib/training/progress";
+import type { Course } from "../../lib/training/types";
+import { TrainingChips } from "../training/TeamTraining";
 
 type Props = {
   registry: Registry;
@@ -45,6 +49,15 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
       .catch((e) => setCodesError(e instanceof Error ? e.message : "Could not load codes"));
   }, [canEdit]);
   useEffect(loadCodes, [loadCodes, refreshKey]);
+
+  // Training progress per person (Training > Team has the full grid).
+  const [training, setTraining] = useState<{ people: Map<string, TeamPerson>; courses: Course[] } | null>(null);
+  useEffect(() => {
+    if (!canEdit) return;
+    fetchTeamTraining()
+      .then((d) => setTraining({ people: new Map(d.people.map((p) => [p.key, p])), courses: allCourses(d.projects) }))
+      .catch(() => setTraining(null));
+  }, [canEdit, refreshKey]);
 
   const onStation = useMemo(() => {
     const m = new Map<string, string>();
@@ -124,7 +137,7 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
 
       {shown.length ? (
         <div className="overflow-x-auto rounded-xl border border-border bg-panel/60">
-          <table className="w-full min-w-[56rem] text-left text-sm">
+          <table className="w-full min-w-[64rem] text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs font-semibold uppercase tracking-[0.12em] text-text-dim">
                 <th className="px-4 py-3">Name</th>
@@ -132,6 +145,7 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
                 <th className="px-4 py-3">Login code</th>
                 <th className="px-4 py-3">Now</th>
                 <th className="px-4 py-3">Personal task</th>
+                <th className="px-4 py-3">Training</th>
                 <th className="px-4 py-3">Site</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3" />
@@ -148,6 +162,7 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
                   codesLoaded={!!codes}
                   revealAll={revealAll}
                   station={onStation.get(o.id)}
+                  training={training ? <TrainingChips person={training.people.get(o.id)} courses={training.courses} /> : <span className="text-text-dim">—</span>}
                   canEdit={canEdit}
                   onEdit={() => onEdit(o)}
                   onCodeChanged={loadCodes}
@@ -173,6 +188,7 @@ function StaffRow({
   codesLoaded,
   revealAll,
   station,
+  training,
   canEdit,
   onEdit,
   onCodeChanged,
@@ -184,6 +200,7 @@ function StaffRow({
   codesLoaded: boolean;
   revealAll: boolean;
   station?: string;
+  training: React.ReactNode;
   canEdit: boolean;
   onEdit: () => void;
   onCodeChanged: () => void;
@@ -257,6 +274,7 @@ function StaffRow({
         )}
       </td>
       <td className="px-4 py-3">{task ? <span className="text-text">{task.name}</span> : <span className="text-text-dim">—</span>}</td>
+      <td className="px-4 py-3">{training}</td>
       <td className="px-4 py-3">{op.site}</td>
       <td className="px-4 py-3">
         <StatusChip state={op.state} />

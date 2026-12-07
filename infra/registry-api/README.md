@@ -60,6 +60,10 @@ altogether and is the better option.)
 | `GET` | `/feedback?days=30` | yes | Items, newest first, with station acknowledgements merged in |
 | `GET` | `/feedback/<id>/image` | yes | The item's image |
 | `POST` | `/feedback/<id>/retract` | yes | Stop stations showing it (kept, marked retracted) |
+| `GET` | `/training` | any role | Your own lesson passes, the courses you must do, and the active projects' rules (a client: its own projects) |
+| `POST` | `/training/pass` | Dev, Lead, operator | `{courseId, lessonId, version, correct, total, attempts}`: record a passed lesson for yourself |
+| `GET` | `/training/team` | Dev, Lead | Everyone in Staff with what they must do and what they passed |
+| `POST` | `/training/reset` | Dev, Lead | `{key, courseId?}`: clear a person's passes in a course (or all) so they redo it |
 
 `<kind>` is `task`, `operator`, `asset`, `environment`, `assignment` or
 `station`. A station record (id = the rig number) holds per-rig settings the
@@ -111,6 +115,22 @@ takes only (the recorder's `/api/feedback` answers `hold` during a take).
 `GET /feedback` reads the ack files of stations 1–`FEEDBACK_MAX_STATION`
 (default 12) plus any station the registry or an item names, because this
 key has no `ListBucket`. No IAM change: everything is under `_registry/`.
+
+### Training progress
+
+The Training page (dashboard `/training`) holds the lessons; this Worker keeps
+only who passed which lesson, in `_registry/training.json` (compare-and-swap,
+like flags), keyed by the person's Staff id (or `acct:<account>` for someone
+not in Staff). A pass stores the lesson's content version, so when a lesson or
+a project's rules change the dashboard shows "review" instead of done.
+
+Required courses are worked out here: `basics` for every active person in
+Staff, plus `project:<id>` for each active project whose sites include the
+person's site or that the person has a personal assignment to.
+
+There is nothing to seed: a first read that gets 403 (a missing key, without
+`ListBucket`) creates the document with `If-None-Match: *`; if that create is
+refused with 412 the document exists and the 403 is reported as an error.
 
 ### Assignments
 

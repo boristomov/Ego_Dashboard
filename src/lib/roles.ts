@@ -20,7 +20,8 @@ export type Feature =
   | "dataops"
   | "accounts"
   | "clients"
-  | "me";
+  | "me"
+  | "training";
 
 const TEAM: Feature[] = [
   "dashboard",
@@ -36,13 +37,13 @@ const TEAM: Feature[] = [
 
 const MATRIX: Record<Role, Feature[]> = {
   // Everything there is.
-  dev: [...TEAM, "clients", "me"],
+  dev: [...TEAM, "clients", "me", "training"],
   // Everything but Client connections (and, in Accounts, only operators).
-  lead: [...TEAM, "me"],
+  lead: [...TEAM, "me", "training"],
   // The welcome walkthrough and their own projects in the data browser.
-  client: ["welcome", "catalogue"],
-  // Their own performance dashboard, nothing else.
-  operator: ["me"],
+  client: ["welcome", "catalogue", "training"],
+  // Their own performance dashboard and the training manual.
+  operator: ["me", "training"],
   public: ["welcome", "catalogue"],
 };
 
@@ -61,8 +62,8 @@ export const ROLE_LABEL: Record<Role, string> = {
 export const ROLE_HINT: Record<Exclude<Role, "public">, string> = {
   dev: "Everything, including Client connections and every account",
   lead: "Everything except Client connections; can invite operators",
-  client: "Their own projects in the data browser",
-  operator: "Only their own performance dashboard",
+  client: "Their own projects in the data browser, and Training",
+  operator: "Their own performance dashboard and Training",
 };
 
 export function isTeamRole(role: Role): boolean {

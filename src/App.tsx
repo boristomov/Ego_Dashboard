@@ -13,6 +13,7 @@ import { TwinPage } from "./pages/TwinPage";
 import { AnnotationsPage } from "./pages/AnnotationsPage";
 import { SetupPasswordPage } from "./pages/SetupPasswordPage";
 import { MyPage } from "./pages/MyPage";
+import { TrainingPage } from "./pages/TrainingPage";
 import { AccessProvider } from "./context/AccessGate";
 import { AuthProvider, useAuth } from "./context/Auth";
 
@@ -27,7 +28,13 @@ export default function App() {
 }
 
 function AppRoutes() {
-  const { role, isTeam, isAdmin, isDev } = useAuth();
+  const { role, isTeam, isAdmin, isDev, ready } = useAuth();
+
+  // Until the stored session is read, every visitor looks public, and the
+  // public routes would redirect a deep link (a Training lesson, /stations)
+  // to /welcome before the real role's routes exist. Reading it is local and
+  // takes a moment.
+  if (!ready) return null;
 
   // Clients see the welcome walkthrough and the data browser — no internal
   // pages. Signed-in clients are exempt from the public transfer allowance.
@@ -38,6 +45,7 @@ function AppRoutes() {
           <Route index element={<Navigate to="/welcome" replace />} />
           <Route path="/welcome" element={<WelcomePage />} />
           <Route path="/catalogue" element={<CataloguePage />} />
+          <Route path="/training/*" element={<TrainingPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/setup" element={<SetupPasswordPage />} />
           <Route path="*" element={<Navigate to="/welcome" replace />} />
@@ -46,12 +54,13 @@ function AppRoutes() {
     );
   }
 
-  // Operators: their own performance dashboard, nothing else.
+  // Operators: their own performance dashboard and the training manual.
   if (role === "operator") {
     return (
       <Routes>
         <Route element={<Layout />}>
           <Route path="/me" element={<MyPage />} />
+          <Route path="/training/*" element={<TrainingPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/setup" element={<SetupPasswordPage />} />
           <Route path="*" element={<Navigate to="/me" replace />} />
@@ -76,6 +85,7 @@ function AppRoutes() {
         {isAdmin && <Route path="/admin" element={<AdminPage />} />}
         {isDev && <Route path="/clients" element={<ClientConnectionsPage />} />}
         <Route path="/me" element={<MyPage />} />
+        <Route path="/training/*" element={<TrainingPage />} />
         <Route path="/setup" element={<SetupPasswordPage />} />
         <Route path="/privacy" element={<PrivacyPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

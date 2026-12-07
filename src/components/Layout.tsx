@@ -20,6 +20,7 @@ import {
   Glasses,
   ScanSearch,
   Gauge,
+  GraduationCap,
 } from "lucide-react";
 import { useHealth } from "../hooks/useHealth";
 import { DATA_SOURCE } from "../lib/api";
@@ -48,6 +49,9 @@ const ADMIN_NAV = [
 
 const OPERATOR_NAV = [{ to: "/me", label: "My performance", icon: Gauge }];
 
+// Everyone signed in: the recording manual and project modules.
+const TRAINING_NAV = [{ to: "/training", label: "Training", icon: GraduationCap }];
+
 const PUBLIC_NAV = [
   { to: "/welcome", label: "Welcome", icon: Sparkles },
   { to: "/catalogue", label: "Data Browser", icon: FolderOpen },
@@ -72,10 +76,13 @@ export function Layout() {
         ...(isAdmin ? ADMIN_NAV.filter((n) => isDev || n.to !== "/clients") : []),
         // A Lead or Dev who also records (linked to their entry in Staff).
         ...(session?.operatorId ? OPERATOR_NAV : []),
+        ...TRAINING_NAV,
       ]
     : role === "operator"
-      ? OPERATOR_NAV
-      : PUBLIC_NAV;
+      ? [...OPERATOR_NAV, ...TRAINING_NAV]
+      : role === "client"
+        ? [...PUBLIC_NAV, ...TRAINING_NAV]
+        : PUBLIC_NAV;
 
   // Close the mobile drawer on navigation.
   useEffect(() => {
