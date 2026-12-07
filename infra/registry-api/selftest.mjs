@@ -58,6 +58,7 @@ import worker, {
   graphMessage,
   tokenRoles,
   companyWideMailRoles,
+  mailScope,
   resetGraphToken,
   MAIL_FROM_DEFAULT,
 } from "./worker.js";
@@ -1079,6 +1080,7 @@ check("welcome: dashboard link comes from the environment, never the request", (
   const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
   eq([tokenRoles(jwt({ roles: ["Mail.Send"] })), tokenRoles(jwt({ aud: "x" })), tokenRoles("opaque")], [["Mail.Send"], [], null], "token roles");
   eq(companyWideMailRoles(["Mail.Send", "User.Read.All", "full_access_as_app", "Mail.Read.Shared"]), ["Mail.Send", "full_access_as_app", "Mail.Read.Shared"], "company-wide mail grants");
+  eq([mailScope(["Mail.Send"]), mailScope([]), mailScope(["User.Read.All"]), mailScope(null)], ["company-wide", "exchange-only", "exchange-only", "unknown"], "mail scope");
   eq(mailConfig({ ...g, MAIL_FROM: "not an address" }).configured, false, "a From that is not an address is not configured");
   const exp = mailConfig({ ...g, GRAPH_SECRET_EXPIRES: "2028-12-06" }, Date.parse("2028-11-06T00:00:00Z"));
   eq([exp.secretExpires, exp.secretExpiresInDays], ["2028-12-06", 30], "secret expiry shown in days");
@@ -1275,12 +1277,22 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     const bad = await (await call("/staff/op-c/welcome", { account: false })).json();
     eq([bad.email.ok, /Microsoft sign-in for email failed \(401\): AADSTS7000215: Invalid client secret provided\.$/.test(bad.email.error)], [false, true], "token failure reported, first line only");
     if (JSON.stringify(bad).includes("GRAPHSECRET")) throw new Error("the secret leaked into a response");
-    // The app still holds company-wide Mail.Send in Entra: refused before Graph is called.
+    // The failure is remembered for a minute: the Staff tab and /health say why, without asking Microsoft again.
+    const tokenCallsAfterBad = tokenCalls;
+    const leadGet = (path) => worker.fetch(new Request(`https://r.example${path}`, { headers: { authorization: `Bearer ${lead}` } }), env);
+    const accBad = (await (await leadGet("/staff/access")).json()).email;
+    const healthBad = (await (await worker.fetch(new Request("https://r.example/health"), env)).json()).email;
+    eq([accBad.scope, /AADSTS7000215/.test(accBad.error || ""), healthBad.scope, "error" in healthBad, tokenCalls], ["sign-in failed", true, "sign-in failed", false, tokenCallsAfterBad], "sign-in failure shown, cached, no detail on /health");
+    // The app holds company-wide Mail.Send in Entra (as first set up): it still sends, and the scope is reported.
     sesMode = "widegrant";
     resetGraphToken();
     const sendsBefore = sesCalls.length;
     const wide = await (await call("/staff/op-c/welcome", { account: false })).json();
-    eq([wide.email.ok, /holds Mail\.Send in Microsoft Entra/.test(wide.email.error), sesCalls.length - sendsBefore], [false, true, 0], "company-wide grant refused");
+    eq([wide.email.ok, sesCalls.length - sendsBefore], [true, 1], "a company-wide grant does not block sending");
+    const accWide = (await (await leadGet("/staff/access")).json()).email;
+    const healthWide = (await (await worker.fetch(new Request("https://r.example/health"), env)).json()).email;
+    eq([accWide.scope, accWide.companyWideRoles, healthWide.scope, "companyWideRoles" in healthWide], ["company-wide", ["Mail.Send"], "company-wide", false], "company-wide grant reported");
+    if (JSON.stringify(healthWide).includes("eyJ")) throw new Error("/health carries the token");
     sesMode = "ok";
     resetGraphToken();
 

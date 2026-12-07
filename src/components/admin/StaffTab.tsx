@@ -18,6 +18,7 @@ import { stationStatus, type StationHeartbeat } from "../../lib/stations";
 import { fetchStaffCodes, regenerateStaffCode, type StaffCodes } from "../../lib/registryApi";
 import { fetchStaffAccess, type StaffAccess, type StaffAccessPerson } from "../../lib/onboardingApi";
 import { WelcomeDialog } from "./StaffWelcome";
+import { useAuth } from "../../context/Auth";
 import { fetchTeamTraining, type TeamPerson } from "../../lib/trainingApi";
 import { allCourses } from "../../lib/training/progress";
 import type { Course } from "../../lib/training/types";
@@ -36,6 +37,7 @@ type Props = {
 };
 
 export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, refreshKey, onChanged }: Props) {
+  const { isDev } = useAuth();
   const [query, setQuery] = useState("");
   const [site, setSite] = useState<string>("");
   const [showRetired, setShowRetired] = useState(false);
@@ -151,6 +153,19 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
             : `Welcome emails stop on ${access.email.secretExpires}, when the email app's secret expires.`}{" "}
           Ask IT for a new client secret for "egodash mail" (Microsoft Entra) and paste it into ego-registry as GRAPH_CLIENT_SECRET, with
           the new GRAPH_SECRET_EXPIRES.
+        </div>
+      )}
+      {canEdit && access?.email.scope === "sign-in failed" && (
+        <div className="rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-sm text-red-200">
+          Welcome emails cannot be sent: {access.email.error || "Microsoft sign-in failed"}. Check GRAPH_TENANT_ID, GRAPH_CLIENT_ID and
+          GRAPH_CLIENT_SECRET on ego-registry.
+        </div>
+      )}
+      {canEdit && isDev && access?.email.scope === "company-wide" && (
+        <div className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-amber-200">
+          The email app ("egodash mail") holds {access.email.companyWideRoles?.join(", ") || "Mail.Send"} in Microsoft Entra, so its secret
+          could send as anyone in the company. Recommended: remove that permission and limit the app to {access.email.from} with Exchange
+          RBAC for Applications (infra/registry-api/README.md, "Staff onboarding"). Welcome emails work either way.
         </div>
       )}
       {codesError && (

@@ -91,6 +91,11 @@ export type StaffAccess = {
     /** The app's client secret expiry (YYYY-MM-DD), when set on the Worker. */
     secretExpires?: string | null;
     secretExpiresInDays?: number | null;
+    /** What the app's token says: "company-wide" = it holds Mail.Send in Entra and could send as anyone. */
+    scope?: "company-wide" | "exchange-only" | "unknown" | "sign-in failed" | "not configured";
+    companyWideRoles?: string[];
+    /** Why Microsoft sign-in failed (signed-in callers only). */
+    error?: string;
   };
 };
 

@@ -1414,14 +1414,16 @@ async function casTraining(env, mutate) {
 // Online (RBAC for Applications) to that one mailbox, so its secret can send
 // as nobody else in the company; README "Staff onboarding" has the admin steps.
 // If the app also holds Mail.Send in Entra (a company-wide grant that the
-// Exchange scope adds to rather than limits), its tokens say so, and this
-// refuses to send until that grant is removed.
+// Exchange scope adds to rather than limits), its tokens say so: /health and
+// the Staff tab (for Devs) show `email.scope: "company-wide"` as a warning.
 
 const WELCOME_KEY_DEFAULT = "_registry/welcome.json";
 export const MAIL_FROM_DEFAULT = "egodash@aithoth.com";
 const DASHBOARD_URL_DEFAULT = "https://egodash.aithoth.com/";
 const WELCOME_MAX_LOG = 5000;
 const GRAPH_TOKEN_MARGIN_MS = 5 * 60 * 1000;
+// A failed sign-in is remembered this long, so /health cannot hammer Microsoft.
+const GRAPH_FAIL_CACHE_MS = 60 * 1000;
 export const EMAIL_RE = /^[^\s@<>",;:()]+@[^\s@<>",;:()]+\.[^\s@<>",;:()]+$/;
 // Where a site's people read the setup link's expiry.
 const SITE_TIME = {
@@ -1462,13 +1464,16 @@ export function setupUrl(base, login, code) {
 
 // One token per isolate, reused until 5 minutes before it expires (they last ~1 h).
 let graphToken = null;
+let graphFail = null;
 export function resetGraphToken() {
   graphToken = null;
+  graphFail = null;
 }
 
 async function graphAccessToken(env) {
   const key = `${env.GRAPH_TENANT_ID}|${env.GRAPH_CLIENT_ID}|${env.GRAPH_CLIENT_SECRET}`;
   if (graphToken && graphToken.key === key && graphToken.exp > Date.now()) return graphToken.value;
+  if (graphFail && graphFail.key === key && graphFail.until > Date.now()) throw new HttpError(502, graphFail.error);
   const res = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(env.GRAPH_TENANT_ID)}/oauth2/v2.0/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1483,7 +1488,8 @@ async function graphAccessToken(env) {
   if (!res.ok || !body.access_token) {
     // AADSTS7000222 = the secret expired; AADSTS7000215 = a wrong secret.
     const why = String(body.error_description || body.error || `HTTP ${res.status}`).split(/\r?\n/)[0].slice(0, 240);
-    throw new HttpError(502, `Microsoft sign-in for email failed (${res.status}): ${why}`);
+    graphFail = { key, until: Date.now() + GRAPH_FAIL_CACHE_MS, error: `Microsoft sign-in for email failed (${res.status}): ${why}` };
+    throw new HttpError(502, graphFail.error);
   }
   graphToken = { key, value: body.access_token, exp: Date.now() + Number(body.expires_in || 3600) * 1000 - GRAPH_TOKEN_MARGIN_MS };
   return graphToken.value;
@@ -1508,6 +1514,28 @@ export function companyWideMailRoles(roles) {
   return (roles || []).filter((r) => /^(Mail\.(Send|ReadWrite|Read)(\.Shared)?|full_access_as_app)$/i.test(r));
 }
 
+/** "company-wide" (an Entra mail grant), "exchange-only" (none: Exchange RBAC decides), or "unknown". */
+export function mailScope(roles) {
+  if (roles == null) return "unknown";
+  return companyWideMailRoles(roles).length ? "company-wide" : "exchange-only";
+}
+
+/**
+ * mailConfig plus what a token says: `scope`, and for signed-in callers
+ * (`detail`) the grants or the sign-in error. Never the secret or the token.
+ */
+async function emailStatus(env, detail) {
+  const m = mailConfig(env);
+  if (!m.configured) return { ...m, scope: "not configured" };
+  try {
+    const roles = tokenRoles(await graphAccessToken(env));
+    const scope = mailScope(roles);
+    return { ...m, scope, ...(detail && scope === "company-wide" ? { companyWideRoles: companyWideMailRoles(roles) } : {}) };
+  } catch (e) {
+    return { ...m, scope: "sign-in failed", ...(detail ? { error: e instanceof HttpError ? e.message : String(e) } : {}) };
+  }
+}
+
 /** The Graph sendMail body. Pure, for the tests. */
 export function graphMessage(msg) {
   return {
@@ -1528,14 +1556,6 @@ async function sendEmail(env, msg) {
   }
   const send = async () => {
     const token = await graphAccessToken(env);
-    const wide = companyWideMailRoles(tokenRoles(token));
-    if (wide.length) {
-      throw new HttpError(
-        503,
-        `not sent: the email app holds ${wide.join(", ")} in Microsoft Entra, which lets it act as any mailbox in the company. ` +
-          "Remove that API permission (and revoke its admin consent) on the app registration; the Exchange scope to the one mailbox is all it needs",
-      );
-    }
     return fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(m.from).replace("%40", "@")}/sendMail`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -2312,7 +2332,7 @@ export default {
               feedback: cfg.bucket ? `s3://${cfg.bucket}/${env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT}` : null,
               training: cfg.bucket ? `s3://${cfg.bucket}/${env.TRAINING_KEY || TRAINING_KEY_DEFAULT}` : null,
               welcomeLog: cfg.bucket ? `s3://${cfg.bucket}/${env.WELCOME_KEY || WELCOME_KEY_DEFAULT}` : null,
-              email: { ...mailConfig(env), dashboard: dashboardBase(env) },
+              email: { ...(await emailStatus(env, false)), dashboard: dashboardBase(env) },
             signable: !!(cfg.accessKeyId && cfg.secretAccessKey && cfg.region),
             auth: {
               cloudflareAccess: !!(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD),
@@ -2583,8 +2603,7 @@ export default {
             emailsSent: summary[o.id]?.sent || 0,
           };
         }
-        const mail = mailConfig(env);
-        return json({ people, email: mail }, 200, cors);
+        return json({ people, email: await emailStatus(env, true) }, 200, cors);
       }
       const wm = path === "/staff/onboard" ? null : /^\/staff\/([^/]+)\/welcome$/.exec(path);
       if ((path === "/staff/onboard" || wm) && request.method === "POST") {

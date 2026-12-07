@@ -114,11 +114,14 @@ link from a Dev.
 Email goes through **Microsoft Graph**, sent as one Microsoft 365 mailbox
 (`MAIL_FROM`, default `egodash@aithoth.com`) with an app-only token (client
 credentials), cached until 5 minutes before it expires. It lands in that
-mailbox's Sent Items. The app can send as **that mailbox only**: Exchange
-Online RBAC for Applications scopes it, and it must hold no Mail.Send in
-Entra. An Entra grant is company-wide, and the Exchange scope adds to it rather
-than limiting it, so the Worker reads the token's `roles` and refuses to send
-while it lists `Mail.Send` (or any mailbox-wide mail permission).
+mailbox's Sent Items. Recommended: the app can send as **that mailbox only**,
+scoped by Exchange Online RBAC for Applications, with no Mail.Send in Entra.
+An Entra grant is company-wide, and the Exchange scope adds to it rather than
+limiting it. The Worker reads the token's `roles` and reports what it found as
+`email.scope` on `/health` and on the Staff tab: `company-wide` (an Entra mail
+grant; Devs see a warning, sending still works), `exchange-only` (none),
+`sign-in failed` (Leads and Devs see Microsoft's reason), or `not configured`.
+A failed sign-in is retried at most once a minute.
 
 Admin steps (Microsoft 365 admin, once):
 
@@ -145,7 +148,7 @@ Admin steps (Microsoft 365 admin, once):
 
    Role assignments can take up to two hours to apply. (An Application Access
    Policy, `New-ApplicationAccessPolicy -AccessRight RestrictAccess`, is the
-   older way; it needs the Entra grant underneath, which the Worker refuses.)
+   older way; it keeps the Entra grant, so `email.scope` stays `company-wide`.)
 
 Then on ego-registry:
 
