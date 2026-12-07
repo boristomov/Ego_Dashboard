@@ -8,7 +8,7 @@
 // delete offers retirement first.
 
 import { TaskPicker, allCategories } from "./TaskFilters";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Boxes,
   ClipboardList,
@@ -41,8 +41,10 @@ import {
   type Registry,
   type TaskDefinition,
 } from "../../lib/registry";
-import { deleteRecord, saveRecord, type RegistryKind } from "../../lib/registryApi";
+import { deleteRecord, health, RegistryApiError, saveRecord, type RegistryKind } from "../../lib/registryApi";
+import { EMAIL_RE, onboardStaff, type OnboardResult } from "../../lib/onboardingApi";
 import { ObjectRefEditor } from "./ObjectRefEditor";
+import { WelcomeResultView } from "./StaffWelcome";
 import {
   Area,
   Field,
@@ -378,14 +380,43 @@ export function OperatorEditor({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ name: string; pin?: string; pinError?: string } | null>(null);
+  const [onboarded, setOnboarded] = useState<OnboardResult | null>(null);
+  // A new person is onboarded in one step (staff code, egodash account,
+  // welcome email); see infra/registry-api, "Staff onboarding".
+  const [withAccount, setWithAccount] = useState(true);
+  const [sendEmail, setSendEmail] = useState(true);
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [mailReady, setMailReady] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (existing) return;
+    health()
+      .then((h) => setMailReady(!!(h as unknown as { email?: { configured?: boolean } }).email?.configured))
+      .catch(() => setMailReady(null));
+  }, [existing]);
+  // Email not set up on the Worker yet: start unticked (they get the message to copy).
+  useEffect(() => {
+    if (mailReady === false && !emailTouched) setSendEmail(false);
+  }, [mailReady, emailTouched]);
 
   // Saved here rather than through useSaver, because creating a person is the
   // one save whose response carries something to show: their login code.
   const saveOperator = async () => {
     setCreating(true);
     setCreateError(null);
+    const record = { ...d, email: d.email.trim(), startedAt: d.startedAt || undefined };
     try {
-      const res = await saveRecord("operator", { ...d, startedAt: d.startedAt || undefined });
+      if (!existing) {
+        try {
+          const r = await onboardStaff(record, { account: withAccount, sendEmail, email: record.email || null });
+          onSaved();
+          setOnboarded(r);
+          return;
+        } catch (e) {
+          // A Worker without /staff/onboard yet: save the way it always did.
+          if (!(e instanceof RegistryApiError && e.status === 404 && /not found/.test(e.message))) throw e;
+        }
+      }
+      const res = await saveRecord("operator", record);
       onSaved();
       if (res.created) setIssued({ name: d.name, pin: res.pin, pinError: res.pinError });
       else onClose();
@@ -401,7 +432,9 @@ export function OperatorEditor({
   );
   // Older IDs (DEV-01, …) stay valid as long as they are not changed.
   const codeProblem = existing && existing.code === d.code.trim() ? null : staffCodeProblem(d.code.trim(), d.site);
-  const blocked = !d.name.trim() || !d.code.trim() || codeTaken || !!codeProblem;
+  const emailBad = !!d.email.trim() && !EMAIL_RE.test(d.email.trim());
+  const emailMissing = !existing && sendEmail && !d.email.trim();
+  const blocked = !d.name.trim() || !d.code.trim() || codeTaken || !!codeProblem || emailBad || emailMissing;
   // A new person's ID follows the site until someone types their own.
   const pickSite = (site: string) => {
     set("site", site);
@@ -409,6 +442,14 @@ export function OperatorEditor({
       set("code", nextOperatorCode(registry.operators, site));
     }
   };
+
+  if (onboarded) {
+    return (
+      <Modal title={`${onboarded.name} is registered`} subtitle={`${onboarded.staffId} · ${d.site}`} icon={Users} onClose={onClose} width="max-w-lg">
+        <WelcomeResultView result={{ ...onboarded, record: { ...d, email: d.email.trim() } as Operator }} onDone={onClose} onChanged={onSaved} />
+      </Modal>
+    );
+  }
 
   if (issued) {
     return (
@@ -441,7 +482,7 @@ export function OperatorEditor({
   return (
     <Modal
       title={existing ? `Edit ${existing.name}` : "Add staff member"}
-      subtitle={existing ? undefined : "A 4-digit login code is generated on save"}
+      subtitle={existing ? undefined : "Staff code, egodash account and welcome email in one step"}
       icon={Users}
       dirty={dirty}
       onClose={onClose}
@@ -490,9 +531,10 @@ export function OperatorEditor({
           </Note>
         )}
 
-        <Field label="Email">
-          <Text value={d.email} onChange={(v) => set("email", v)} />
+        <Field label="Email" required={!existing && sendEmail}>
+          <Text value={d.email} onChange={(v) => set("email", v)} placeholder="name@example.com" />
         </Field>
+        {emailBad && <Note kind="err">That is not an email address.</Note>}
 
         <Field label="Started" hint="Optional. Used for tenure in performance reporting.">
           <input
@@ -511,6 +553,40 @@ export function OperatorEditor({
         <Field label="State">
           <Pick value={d.state} onChange={(v) => set("state", v)} options={STAFF_STATE_OPTIONS} />
         </Field>
+
+        {!existing && (
+          <div className="grid gap-2.5 rounded-lg border border-border bg-input/40 p-3">
+            <label className="flex cursor-pointer items-start gap-2 text-sm text-text">
+              <input type="checkbox" className="mt-1" checked={withAccount} onChange={(e) => setWithAccount(e.target.checked)} />
+              <span>
+                Give them an egodash account
+                <span className="block text-text-dim">
+                  Role Operator, signing in with their staff ID: My performance and Training. They choose their own password from a one-time link (72 h).
+                </span>
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-sm text-text">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={sendEmail}
+                onChange={(e) => {
+                  setEmailTouched(true);
+                  setSendEmail(e.target.checked);
+                }}
+              />
+              <span>
+                Email their details
+                <span className="block text-text-dim">
+                  Staff ID, staff code{withAccount ? ", setup link, egodash and Training links" : ""}, and what to do first, in English and 中文. Needs their email above.
+                </span>
+              </span>
+            </label>
+            {mailReady === false && (
+              <Note kind="warn">Email is not set up on ego-registry yet: after saving you get the message to copy and send yourself.</Note>
+            )}
+          </div>
+        )}
       </div>
 
       <SaveBar
@@ -521,7 +597,16 @@ export function OperatorEditor({
         saving={saving || creating}
         error={error || createError}
         disabled={blocked}
-        disabledReason={blocked ? "Name and a unique staff ID are required" : undefined}
+        saveLabel={existing ? undefined : sendEmail ? "Save and email" : "Save"}
+        disabledReason={
+          !blocked
+            ? undefined
+            : emailMissing
+              ? "Add their email, or untick Email their details"
+              : emailBad
+                ? "Check the email address"
+                : "Name and a unique staff ID are required"
+        }
       />
     </Modal>
   );

@@ -6,7 +6,7 @@
 // logged in stays logged in until they end their shift.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Eye, EyeOff, KeyRound, Loader2, Pencil, Search } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Loader2, Mail, Pencil, Search, UserPlus } from "lucide-react";
 import {
   assignmentFor,
   COLLECTION_SITES,
@@ -16,6 +16,8 @@ import {
 } from "../../lib/registry";
 import { stationStatus, type StationHeartbeat } from "../../lib/stations";
 import { fetchStaffCodes, regenerateStaffCode, type StaffCodes } from "../../lib/registryApi";
+import { fetchStaffAccess, type StaffAccess, type StaffAccessPerson } from "../../lib/onboardingApi";
+import { WelcomeDialog } from "./StaffWelcome";
 import { fetchTeamTraining, type TeamPerson } from "../../lib/trainingApi";
 import { allCourses } from "../../lib/training/progress";
 import type { Course } from "../../lib/training/types";
@@ -29,9 +31,11 @@ type Props = {
   onEdit: (o: Operator) => void;
   /** Bumped by the parent after a save, so a new person's code shows up. */
   refreshKey: number;
+  /** Something saved from here (an email address, an account): reload the registry. */
+  onChanged?: () => void;
 };
 
-export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, refreshKey }: Props) {
+export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, refreshKey, onChanged }: Props) {
   const [query, setQuery] = useState("");
   const [site, setSite] = useState<string>("");
   const [showRetired, setShowRetired] = useState(false);
@@ -49,6 +53,18 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
       .catch((e) => setCodesError(e instanceof Error ? e.message : "Could not load codes"));
   }, [canEdit]);
   useEffect(loadCodes, [loadCodes, refreshKey]);
+
+  // Who has egodash access, and when they were last emailed. A Worker without
+  // /staff/access yet leaves this null: the column shows "—", no buttons.
+  const [access, setAccess] = useState<StaffAccess | null>(null);
+  const [welcoming, setWelcoming] = useState<Operator | null>(null);
+  const loadAccess = useCallback(() => {
+    if (!canEdit) return;
+    fetchStaffAccess()
+      .then(setAccess)
+      .catch(() => setAccess(null));
+  }, [canEdit]);
+  useEffect(loadAccess, [loadAccess, refreshKey]);
 
   // Training progress per person (Training > Team has the full grid).
   const [training, setTraining] = useState<{ people: Map<string, TeamPerson>; courses: Course[] } | null>(null);
@@ -146,6 +162,7 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
                 <th className="px-4 py-3">Now</th>
                 <th className="px-4 py-3">Personal task</th>
                 <th className="px-4 py-3">Training</th>
+                <th className="px-4 py-3">egodash</th>
                 <th className="px-4 py-3">Site</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3" />
@@ -166,6 +183,8 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
                   canEdit={canEdit}
                   onEdit={() => onEdit(o)}
                   onCodeChanged={loadCodes}
+                  access={access ? access.people[o.id] ?? { account: null, welcome: null, emailsSent: 0 } : undefined}
+                  onWelcome={access ? () => setWelcoming(o) : undefined}
                 />
               ))}
             </tbody>
@@ -175,6 +194,22 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
         <div className="rounded-xl border border-dashed border-border bg-panel/30 px-4 py-10 text-center text-sm text-text-muted">
           {registry.operators.length ? "Nobody matches." : "No staff yet. Each person added gets a 4-digit code for logging in at a station."}
         </div>
+      )}
+
+      {welcoming && (
+        <WelcomeDialog
+          op={welcoming}
+          access={access?.people[welcoming.id]}
+          emailReady={!!access?.email.configured}
+          onClose={() => setWelcoming(null)}
+          onChanged={() => {
+            if (onChanged) onChanged();
+            else {
+              loadAccess();
+              loadCodes();
+            }
+          }}
+        />
       )}
     </div>
   );
@@ -192,6 +227,8 @@ function StaffRow({
   canEdit,
   onEdit,
   onCodeChanged,
+  access,
+  onWelcome,
 }: {
   op: Operator;
   registry: Registry;
@@ -204,6 +241,8 @@ function StaffRow({
   canEdit: boolean;
   onEdit: () => void;
   onCodeChanged: () => void;
+  access?: StaffAccessPerson;
+  onWelcome?: () => void;
 }) {
   const [reveal, setReveal] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -275,6 +314,9 @@ function StaffRow({
       </td>
       <td className="px-4 py-3">{task ? <span className="text-text">{task.name}</span> : <span className="text-text-dim">—</span>}</td>
       <td className="px-4 py-3">{training}</td>
+      <td className="px-4 py-3">
+        <AccessCell access={access} onWelcome={canEdit && op.state !== "retired" ? onWelcome : undefined} />
+      </td>
       <td className="px-4 py-3">{op.site}</td>
       <td className="px-4 py-3">
         <StatusChip state={op.state} />
@@ -304,6 +346,43 @@ function StaffRow({
         )}
       </td>
     </tr>
+  );
+}
+
+/** Their egodash account and the last welcome email, in a line or two. */
+function AccessCell({ access, onWelcome }: { access?: StaffAccessPerson; onWelcome?: () => void }) {
+  if (!access) return <span className="text-text-dim">—</span>;
+  const a = access.account;
+  const w = access.welcome;
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const state = !a
+    ? { text: "No access", cls: "text-text-dim" }
+    : a.disabled
+      ? { text: "Disabled", cls: "text-red-300" }
+      : a.hasPassword
+        ? { text: "Signed up", cls: "text-emerald-300" }
+        : a.invitePending
+          ? { text: `Link not used yet (until ${day(a.inviteExp!)})`, cls: "text-amber-300" }
+          : { text: "Link expired", cls: "text-amber-300" };
+  return (
+    <div className="text-sm">
+      <div className={state.cls}>{state.text}</div>
+      {w && (
+        <div className={`text-xs ${w.ok ? "text-text-dim" : "text-red-300"}`} title={w.ok ? `to ${w.to}` : w.error}>
+          {w.ok ? `Emailed ${day(w.at)} · ${w.by}` : `Email failed ${day(w.at)}`}
+        </div>
+      )}
+      {onWelcome && (
+        <button
+          className="mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-border bg-input px-2 py-1 text-xs font-medium text-text-muted transition hover:border-accent/40 hover:text-text"
+          onClick={onWelcome}
+          title={a ? "A fresh setup link, emailed with their staff ID and staff code" : "Make their egodash account and email them their details"}
+        >
+          {a ? <Mail size={13} /> : <UserPlus size={13} />}
+          {a ? "Resend welcome email" : "Give egodash access"}
+        </button>
+      )}
+    </div>
   );
 }
 

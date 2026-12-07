@@ -47,6 +47,16 @@ import worker, {
   applyTrainingPass,
   applyTrainingReset,
   trainingTeam,
+  signAwsRequest,
+  welcomeEmail,
+  formatExpiry,
+  applyStaffAccount,
+  accountIdFor,
+  applyWelcomeLog,
+  welcomeSummary,
+  dashboardBase,
+  mailConfig,
+  MAIL_FROM_DEFAULT,
 } from "./worker.js";
 
 let passed = 0;
@@ -1021,6 +1031,233 @@ await checkAsync("training: a missing document (403 without ListBucket) is creat
     forbidTraining = true;
     eq((await call("/training")).status, 502, "a real 403 is an error");
     eq(store.get("_registry/training.json").body, before, "and the stored progress is untouched");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// Staff onboarding and welcome emails
+// ---------------------------------------------------------------------------
+
+// Pinned against botocore's SigV4Auth("ses", "us-west-2") with the clock fixed
+// at 2026-12-06T10:30:00Z (the same method as the S3 vectors above).
+await checkAsync("welcome: SES request signing matches botocore", async () => {
+  const body =
+    '{"FromEmailAddress":"egodash (AIThoth) <egodash@aithoth.com>","Destination":{"ToAddresses":["ana@example.com"]},"Content":{"Simple":{"Subject":{"Data":"Welcome 欢迎","Charset":"UTF-8"},"Body":{"Text":{"Data":"MY-002 · 中文","Charset":"UTF-8"}}}}}';
+  const { url, headers } = await signAwsRequest({
+    method: "POST",
+    host: "email.us-west-2.amazonaws.com",
+    path: "/v2/email/outbound-emails",
+    service: "ses",
+    region: "us-west-2",
+    accessKeyId: "AKIDEXAMPLE",
+    secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+    body,
+    headers: { "content-type": "application/json" },
+    now: new Date("2026-12-06T10:30:00Z"),
+  });
+  eq(url, "https://email.us-west-2.amazonaws.com/v2/email/outbound-emails", "url");
+  eq(
+    headers.Authorization,
+    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261206/us-west-2/ses/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=3c2a6fbf1d557dae6a42bb3d68146dee05894cee612a91f52a184b75de4900fb",
+    "Authorization",
+  );
+});
+
+check("welcome: the email has the staff ID, code, link, egodash and Training, in English and Chinese", () => {
+  const setup = { url: "https://egodash.aithoth.com/#/setup?login=MY-002&code=abc123", exp: "2026-12-09T10:30:00.000Z", login: "MY-002" };
+  const m = welcomeEmail({ name: "Ana <b>", staffId: "MY-002", pin: "4821", setup, site: "Malaysia", dashboardUrl: "https://egodash.aithoth.com/", replyTo: "lead@aithoth.com" });
+  for (const part of ["MY-002", "4821", setup.url, "https://egodash.aithoth.com/#/training", "Hello Ana <b>,", "你的员工码", "录制基础", "Malaysia time", "马来西亚时间", "reply to this email"]) {
+    if (!m.text.includes(part)) throw new Error(`text lacks ${part}`);
+  }
+  for (const part of ["4821", "MY-002", "#/setup?login=MY-002&amp;code=abc123", "Ana &lt;b&gt;", 'lang="zh-CN"']) {
+    if (!m.html.includes(part)) throw new Error(`html lacks ${part}`);
+  }
+  if (m.html.includes("Ana <b>")) throw new Error("name not escaped in HTML");
+  if (!/staff code/.test(m.subject) || !/员工码/.test(m.subject)) throw new Error("subject not bilingual");
+  if (/password[ \t]*[:：][ \t]*\S/i.test(m.text) || /密码[ \t]*[:：][ \t]*\S/.test(m.text)) throw new Error("something looks like a password value");
+  eq(formatExpiry("2026-12-09T10:30:00.000Z", "Malaysia").en.includes("18:30"), true, "expiry in Malaysia time (UTC+8)");
+});
+
+check("welcome: no account means no setup link, no egodash links; an email login is named", () => {
+  const m = welcomeEmail({ name: "Bo", staffId: "BEI-001", pin: "5830", setup: null, site: "Beijing", dashboardUrl: "https://egodash.aithoth.com/" });
+  eq([m.text.includes("#/setup"), m.text.includes("#/training"), m.text.includes("5830"), m.text.includes("reply to this email")], [false, false, true, false], "code only");
+  const lead = welcomeEmail({ name: "Lee", staffId: "MY-003", pin: "5830", setup: { url: "https://x/#/setup?login=lee%40aithoth.com&code=z", exp: "2026-12-09T00:00:00Z", login: "lee@aithoth.com" }, site: "Malaysia", dashboardUrl: "https://x/" });
+  eq([lead.text.includes("Your egodash username: lee@aithoth.com"), lead.text.includes("It is also your egodash username")], [true, false], "username named when it is not the staff ID");
+});
+
+check("welcome: dashboard link comes from the environment, never the request", () => {
+  eq(dashboardBase({}), "https://egodash.aithoth.com/", "default");
+  eq(dashboardBase({ ALLOWED_ORIGIN: "https://egodash.aithoth.com" }), "https://egodash.aithoth.com/", "from ALLOWED_ORIGIN");
+  eq(dashboardBase({ ALLOWED_ORIGIN: "*" }), "https://egodash.aithoth.com/", "a wildcard origin is not a link");
+  eq(dashboardBase({ DASHBOARD_URL: "https://staging.example/x", ALLOWED_ORIGIN: "https://a" }), "https://staging.example/x/", "DASHBOARD_URL wins");
+  eq([mailConfig({}).configured, mailConfig({}).from, mailConfig({ SES_ACCESS_KEY_ID: "a", SES_SECRET_ACCESS_KEY: "b" }).configured], [false, MAIL_FROM_DEFAULT, true], "mail config");
+});
+
+const ONB_OP = { id: "op-n", name: "Nia", code: "MY-002", site: "Malaysia", state: "active" };
+const ONB_REG = { operators: [ONB_OP, { id: "op-l", name: "Lee", code: "MY-003", site: "Malaysia", state: "active", role: "lead" }] };
+const INV = { hash: "h", salt: "s", exp: "2026-12-09T00:00:00Z", by: "lead1", at: "2026-12-06T00:00:00Z" };
+
+check("welcome: an operator account is made once, linked, with the invite", () => {
+  const r = applyStaffAccount({ accounts: {} }, ONB_OP, "lead", "lead1", "2026-12-06T00:00:00Z", INV, ONB_REG);
+  eq([r.created, r.account.id, r.account.login, r.account.role, r.account.operatorId, r.account.invite.hash], [true, "my-002", "MY-002", "operator", "op-n", "h"], "created");
+  const again = applyStaffAccount(r.doc, ONB_OP, "lead", "lead1", "2026-12-07T00:00:00Z", { ...INV, hash: "h2" }, ONB_REG);
+  eq([again.created, Object.keys(again.doc.accounts).length, again.account.invite.hash], [false, 1, "h2"], "reused, fresh invite");
+  eq(accountIdFor({ accounts: { "my-002": {} } }, "MY-002"), "my-002-2", "id taken by someone else");
+  const unlinked = { accounts: { x: { id: "x", login: "MY-002", role: "operator", name: "Nia" } } };
+  eq(applyStaffAccount(unlinked, ONB_OP, "lead", "lead1", "t", INV, ONB_REG).account.operatorId, "op-n", "an unlinked operator account with their staff ID is linked");
+});
+
+check("welcome: account rules (role, disabled, login clash)", () => {
+  const leadAcct = { accounts: { lee: { id: "lee", login: "lee@aithoth.com", role: "lead", name: "Lee", operatorId: "op-l", proofHash: "p" } } };
+  const lee = ONB_REG.operators[1];
+  rejects(() => applyStaffAccount(leadAcct, lee, "lead", "lead1", "t", INV, ONB_REG), 403, "a Dev sends its link");
+  const d = applyStaffAccount(leadAcct, lee, "dev", "boris", "t", INV, ONB_REG);
+  eq([d.created, d.hadPassword, d.account.login], [false, true, "lee@aithoth.com"], "a Dev can, and it keeps the email login");
+  const disabled = { accounts: { "my-002": { id: "my-002", login: "MY-002", role: "operator", name: "Nia", operatorId: "op-n", disabled: true } } };
+  rejects(() => applyStaffAccount(disabled, ONB_OP, "dev", "boris", "t", INV, ONB_REG), 409, "disabled");
+  const clash = { accounts: { z: { id: "z", login: "MY-002", role: "operator", name: "Z", operatorId: "op-z" } } };
+  rejects(() => applyStaffAccount(clash, ONB_OP, "dev", "boris", "t", INV, ONB_REG), 409, "already belongs");
+});
+
+check("welcome: the log keeps who and when, counts sends, and is bounded", () => {
+  let doc = { sent: [] };
+  doc = applyWelcomeLog(doc, { operatorId: "op-n", to: "n@x.y", by: "lead1", at: "1", ok: false, error: "x" });
+  doc = applyWelcomeLog(doc, { operatorId: "op-n", to: "n@x.y", by: "lead1", at: "2", ok: true });
+  const s = welcomeSummary(doc)["op-n"];
+  eq([s.sent, s.last.at, doc.generatedAt], [1, "2", "2"], "summary");
+  let big = { sent: Array.from({ length: 5000 }, (_, i) => ({ operatorId: "a", at: String(i), ok: true })) };
+  big = applyWelcomeLog(big, { operatorId: "b", at: "x", ok: true });
+  eq([big.sent.length, big.sent[0].at], [5000, "1"], "oldest dropped");
+});
+
+// The routes end to end: a mock bucket (no ListBucket, like the real key) and a mock SES.
+await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", async () => {
+  const store = new Map();
+  let n = 0;
+  let sesMode = "ok";
+  const sesCalls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    const url = new URL(String(u));
+    const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+    if (url.host === "email.us-west-2.amazonaws.com") {
+      sesCalls.push({ path: url.pathname, auth: h.authorization, body: JSON.parse(init.body) });
+      if (sesMode === "unverified") {
+        return new Response(JSON.stringify({ message: "Email address is not verified. The following identities failed the check in region US-WEST-2: n@example.com" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ MessageId: `m-${sesCalls.length}` }), { status: 200 });
+    }
+    const key = decodeURIComponent(url.pathname.slice(1));
+    const have = store.get(key);
+    if (init.method === "PUT") {
+      if (h["if-none-match"] === "*" && have) return new Response("", { status: 412 });
+      if (h["if-match"] && (!have || have.etag !== h["if-match"])) return new Response("", { status: 412 });
+      store.set(key, { body: String(init.body), etag: `"w${++n}"` });
+      return new Response("", { status: 200, headers: { etag: `"w${n}"` } });
+    }
+    if (!have) return new Response("<AccessDenied/>", { status: 403 });
+    return new Response(have.body, { status: 200, headers: { etag: have.etag } });
+  };
+  const put = (key, doc) => store.set(key, { body: JSON.stringify(doc), etag: `"w${++n}"` });
+  const get = (key) => JSON.parse(store.get(key).body);
+  try {
+    const secret = "onb-secret";
+    const base = { SESSION_SECRET: secret, REGISTRY_BUCKET: "b", AWS_REGION: "us-west-2", AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK", ALLOWED_ORIGIN: "https://egodash.aithoth.com" };
+    const env = { ...base, SES_ACCESS_KEY_ID: "SESAK", SES_SECRET_ACCESS_KEY: "SESSK" };
+    const b64 = (x) => Buffer.from(x).toString("base64url");
+    const mint = async (claims) => {
+      const payload = b64(JSON.stringify({ ...claims, exp: Math.floor(Date.now() / 1000) + 600 }));
+      const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      return `${payload}.${b64(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(payload))))}`;
+    };
+    const lead = await mint({ sub: "lead1", role: "lead", name: "Lead One" });
+    const op = await mint({ sub: "my-001", role: "operator", op: "op-a", name: "Ana" });
+    const call = (path, body, tok = lead, e = env) =>
+      worker.fetch(new Request(`https://r.example${path}`, { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" } }), e);
+    put("_registry/registry.json", { schemaVersion: 3, operators: [{ id: "op-a", name: "Ana", code: "MY-001", site: "Malaysia", state: "active" }], tasks: [], assets: [], environments: [], assignments: [], projects: [] });
+    put("_registry/access.json", { schemaVersion: 1, pins: { "op-a": "3842" }, issued: {} });
+    put("_registry/accounts.json", { schemaVersion: 1, accounts: { lead1: { id: "lead1", login: "lead1@aithoth.com", role: "lead", name: "Lead One" } } });
+    const nia = { id: "op-n", name: "Nia", code: "MY-002", site: "Malaysia", state: "active" };
+
+    eq((await call("/staff/onboard", { person: nia }, op)).status, 403, "an operator cannot onboard");
+    const noEmail = await call("/staff/onboard", { person: nia });
+    eq([noEmail.status, get("_registry/registry.json").operators.length], [400, 1], "emailing needs an address, and nothing is saved without one");
+
+    const r = await call("/staff/onboard", { person: { ...nia, email: "n@example.com" } });
+    eq(r.status, 201, "onboarded");
+    const out = await r.json();
+    const pin = get("_registry/access.json").pins["op-n"];
+    const acct = get("_registry/accounts.json").accounts["my-002"];
+    eq([out.person.ok, out.code.ok, out.code.pin, out.account.created, out.setupLink.ok, out.email.ok], [true, true, pin, true, true, true], "every part reported");
+    eq([acct.role, acct.login, acct.operatorId, !!acct.invite.hash], ["operator", "MY-002", "op-n", true], "operator account, login = staff ID");
+    eq(get("_registry/registry.json").operators.find((o) => o.id === "op-n").email, "n@example.com", "person saved with the email");
+    const code = new URL(out.setupLink.url.replace("#/setup", "setup")).searchParams.get("code");
+    if (!out.setupLink.url.startsWith("https://egodash.aithoth.com/#/setup?login=MY-002&code=")) throw new Error(`setup url ${out.setupLink.url}`);
+    const mail = sesCalls[0];
+    eq([sesCalls.length, mail.path, mail.body.Destination.ToAddresses, mail.body.FromEmailAddress, mail.body.ReplyToAddresses], [1, "/v2/email/outbound-emails", ["n@example.com"], MAIL_FROM_DEFAULT, ["lead1@aithoth.com"]], "sent through SES, replies to the Lead");
+    if (!mail.auth.startsWith("AWS4-HMAC-SHA256 Credential=SESAK/") || !mail.auth.includes("/us-west-2/ses/aws4_request")) throw new Error("not signed with the SES key");
+    const sentText = mail.body.Content.Simple.Body.Text.Data;
+    for (const part of [pin, "MY-002", out.setupLink.url, "#/training"]) if (!sentText.includes(part)) throw new Error(`email lacks ${part}`);
+    const log = get("_registry/welcome.json");
+    const logText = JSON.stringify(log);
+    eq([log.sent.length, log.sent[0].kind, log.sent[0].by, log.sent[0].to, log.sent[0].ok], [1, "onboard", "lead1", "n@example.com", true], "logged");
+    if (logText.includes(pin) || logText.includes(code)) throw new Error("the log holds the code or the link");
+
+    // The link sets the password.
+    const setup = await worker.fetch(new Request("https://r.example/auth/setup", { method: "POST", body: JSON.stringify({ login: "MY-002", code, proof: "a".repeat(64) }) }), env);
+    eq(setup.status, 200, "the emailed link works");
+
+    eq((await call("/staff/onboard", { person: { ...nia, email: "n@example.com" } })).status, 409, "the same person twice is refused");
+
+    // Resend: same code, fresh link, logged again.
+    const firstHash = get("_registry/accounts.json").accounts["my-002"].invite?.hash;
+    const re = await (await call("/staff/op-n/welcome", {})).json();
+    eq([re.code.pin, re.code.issued, re.account.created, re.account.hadPassword, re.email.ok], [pin, false, false, true, true], "resend keeps the code");
+    if (re.setupLink.url === out.setupLink.url || get("_registry/accounts.json").accounts["my-002"].invite.hash === firstHash) throw new Error("resend did not make a fresh link");
+    eq([get("_registry/welcome.json").sent.length, get("_registry/welcome.json").sent[1].kind], [2, "resend"], "logged as a resend");
+    const nc = await (await call("/staff/op-n/welcome", { newCode: true, sendEmail: false })).json();
+    eq([nc.code.issued, nc.code.pin !== pin, nc.email.skipped], [true, true, true], "a new code only when asked; no email when unticked");
+
+    // An existing person with no account: Give egodash access, saving the address typed.
+    const ga = await (await call("/staff/op-a/welcome", { email: "ana@example.com" })).json();
+    eq([ga.person.updated, ga.code.pin, ga.account.created, ga.account.id, ga.email.ok], [true, "3842", true, "my-001", true], "access given");
+    eq(get("_registry/registry.json").operators.find((o) => o.id === "op-a").email, "ana@example.com", "address kept on the Staff record");
+    eq(get("_registry/welcome.json").sent.at(-1).kind, "access", "logged as access");
+
+    // SES refuses: everything else landed, the failure is reported and logged.
+    sesMode = "unverified";
+    const f = await call("/staff/onboard", { person: { id: "op-f", name: "Fai", code: "MY-004", site: "Malaysia", email: "n@example.com" } });
+    const fo = await f.json();
+    eq([f.status, fo.person.ok, fo.code.ok, fo.account.ok, fo.email.ok], [201, true, true, true, false], "saved, not emailed");
+    if (!fo.email.error.includes("not verified")) throw new Error(`error ${fo.email.error}`);
+    eq(get("_registry/welcome.json").sent.at(-1).ok, false, "the failure is logged");
+    if (!fo.message.text.includes(fo.code.pin)) throw new Error("no message to copy");
+    sesMode = "ok";
+
+    // No SES key yet: still onboards, says why it did not send.
+    const ns = await (await call("/staff/onboard", { person: { id: "op-s", name: "Sam", code: "MY-005", site: "Malaysia", email: "s@example.com" } }, lead, base)).json();
+    eq([ns.account.ok, ns.email.ok, /not set up/.test(ns.email.error)], [true, false, true], "email not set up");
+
+    // No account wanted: the email has the code only.
+    const sesBefore = sesCalls.length;
+    const na = await (await call("/staff/onboard", { person: { id: "op-c", name: "Cai", code: "MY-006", site: "Malaysia", email: "c@example.com" }, account: false })).json();
+    eq([na.account.skipped, na.email.ok, sesCalls.length - sesBefore], [true, true, 1], "code-only email");
+    if (sesCalls.at(-1).body.Content.Simple.Body.Text.Data.includes("#/setup")) throw new Error("setup link without an account");
+
+    // A disabled account: the email is held rather than sent half-complete.
+    const accts = get("_registry/accounts.json");
+    accts.accounts["my-002"].disabled = true;
+    put("_registry/accounts.json", accts);
+    const held = await (await call("/staff/op-n/welcome", {})).json();
+    eq([held.account.ok, held.email.ok, held.email.held], [false, false, true], "held");
+
+    // The Staff tab's view.
+    const access = await (await worker.fetch(new Request("https://r.example/staff/access", { headers: { authorization: `Bearer ${lead}` } }), env)).json();
+    eq([access.email.configured, access.people["op-a"].account.id, access.people["op-a"].welcome.kind, access.people["op-n"].emailsSent, access.people["op-c"].account], [true, "my-001", "access", 2, null], "access summary");
+    if (JSON.stringify(access).includes(pin)) throw new Error("access summary leaks a code");
   } finally {
     globalThis.fetch = realFetch;
   }

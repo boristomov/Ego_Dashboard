@@ -1391,6 +1391,536 @@ async function casTraining(env, mutate) {
 }
 
 // ---------------------------------------------------------------------------
+// Staff onboarding and welcome emails
+// ---------------------------------------------------------------------------
+//
+// Adding someone used to be two steps in two tabs (Staff, then Accounts), and
+// a code and a link to hand over by hand. POST /staff/onboard does all of it:
+// the person, their staff code, their operator account (login = staff ID), a
+// one-time setup link, and a welcome email with all of it in English and
+// Chinese. POST /staff/<id>/welcome does the same for someone already in
+// Staff ("Give egodash access", "Resend welcome email").
+//
+// Each part reports its own outcome and nothing that landed is rolled back: a
+// person saved but not emailed stays saved, and the dashboard offers "Send
+// welcome email" again. The staff code and the setup link go back once to
+// whoever made them and into the email, never into a log. _registry/welcome.json
+// records who emailed whom, when, and whether it went.
+//
+// Email goes through Amazon SES (v2 SendEmail), signed with SigV4 like the S3
+// calls, with its own IAM key that can only send from MAIL_FROM.
+
+const WELCOME_KEY_DEFAULT = "_registry/welcome.json";
+export const MAIL_FROM_DEFAULT = "egodash (AIThoth) <egodash@aithoth.com>";
+const DASHBOARD_URL_DEFAULT = "https://egodash.aithoth.com/";
+const WELCOME_MAX_LOG = 5000;
+export const EMAIL_RE = /^[^\s@<>",;:()]+@[^\s@<>",;:()]+\.[^\s@<>",;:()]+$/;
+// Where a site's people read the setup link's expiry.
+const SITE_TIME = {
+  Malaysia: ["Asia/Kuala_Lumpur", "Malaysia time", "马来西亚时间"],
+  Indonesia: ["Asia/Jakarta", "Jakarta time", "雅加达时间"],
+  "US San Mateo": ["America/Los_Angeles", "California time", "加州时间"],
+  Beijing: ["Asia/Shanghai", "Beijing time", "北京时间"],
+  Philippines: ["Asia/Manila", "Manila time", "马尼拉时间"],
+};
+
+/**
+ * SigV4 for a regional AWS JSON API (SES here): same scheme as signS3Request,
+ * but the service is a parameter and there is no x-amz-content-sha256 header,
+ * as botocore's SigV4Auth does it. selftest.mjs pins its output against
+ * botocore.
+ */
+export async function signAwsRequest({
+  method,
+  host,
+  path,
+  service,
+  region,
+  accessKeyId,
+  secretAccessKey,
+  body = "",
+  headers = {},
+  now = new Date(),
+}) {
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const payloadHash = await sha256Hex(body);
+  const all = { host, "x-amz-date": amzDate, ...headers };
+  const lower = Object.fromEntries(Object.entries(all).map(([k, v]) => [k.toLowerCase(), v]));
+  const names = Object.keys(lower).sort();
+  const canonicalHeaders = names.map((n) => `${n}:${String(lower[n]).trim()}\n`).join("");
+  const signedHeaders = names.join(";");
+  const canonicalPath = path.split("/").map(uriEncode).join("/");
+  const canonicalRequest = [method, canonicalPath, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, await sha256Hex(canonicalRequest)].join("\n");
+  let key = await hmac(encoder.encode("AWS4" + secretAccessKey), dateStamp);
+  for (const part of [region, service, "aws4_request"]) key = await hmac(key, part);
+  const signature = hex(await hmac(key, stringToSign));
+  return {
+    url: `https://${host}${canonicalPath}`,
+    headers: {
+      ...all,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    },
+  };
+}
+
+/** What the welcome email needs from the environment; `configured` says whether it can send. */
+export function mailConfig(env) {
+  return {
+    configured: !!(env.SES_ACCESS_KEY_ID && env.SES_SECRET_ACCESS_KEY),
+    from: env.MAIL_FROM || MAIL_FROM_DEFAULT,
+    region: env.SES_REGION || "us-west-2",
+    accessKeyId: env.SES_ACCESS_KEY_ID,
+    secretAccessKey: env.SES_SECRET_ACCESS_KEY,
+    configurationSet: env.SES_CONFIGURATION_SET || null,
+  };
+}
+
+/** The dashboard the email links to: never taken from the request, so a caller cannot point it elsewhere. */
+export function dashboardBase(env) {
+  const origin = String(env.ALLOWED_ORIGIN || "");
+  const base = env.DASHBOARD_URL || (/^https:\/\/[^\s,*]+$/.test(origin) ? origin : DASHBOARD_URL_DEFAULT);
+  return base.endsWith("/") ? base : `${base}/`;
+}
+
+export function setupUrl(base, login, code) {
+  return `${base}#/setup?login=${encodeURIComponent(login)}&code=${encodeURIComponent(code)}`;
+}
+
+async function sendEmail(env, msg) {
+  const m = mailConfig(env);
+  if (!m.configured) {
+    throw new HttpError(503, "email is not set up yet (ego-registry needs SES_ACCESS_KEY_ID and SES_SECRET_ACCESS_KEY)");
+  }
+  const body = JSON.stringify({
+    FromEmailAddress: m.from,
+    Destination: { ToAddresses: [msg.to] },
+    ...(msg.replyTo ? { ReplyToAddresses: [msg.replyTo] } : {}),
+    Content: {
+      Simple: {
+        Subject: { Data: msg.subject, Charset: "UTF-8" },
+        Body: { Text: { Data: msg.text, Charset: "UTF-8" }, Html: { Data: msg.html, Charset: "UTF-8" } },
+      },
+    },
+    ...(m.configurationSet ? { ConfigurationSetName: m.configurationSet } : {}),
+  });
+  const { url, headers } = await signAwsRequest({
+    method: "POST",
+    host: `email.${m.region}.amazonaws.com`,
+    path: "/v2/email/outbound-emails",
+    service: "ses",
+    region: m.region,
+    accessKeyId: m.accessKeyId,
+    secretAccessKey: m.secretAccessKey,
+    body,
+    headers: { "content-type": "application/json" },
+  });
+  const res = await fetch(url, { method: "POST", headers, body });
+  const text = await res.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    /* an HTML or empty error page */
+  }
+  if (!res.ok) {
+    const why = parsed?.message || parsed?.Message || text.slice(0, 200) || `HTTP ${res.status}`;
+    throw new HttpError(502, `SES did not send it (${res.status}): ${why}`);
+  }
+  return { messageId: parsed?.MessageId || null };
+}
+
+/** The setup link's expiry in the person's own time zone, in both languages. */
+export function formatExpiry(iso, site) {
+  const [tz, en, zh] = SITE_TIME[site] || ["UTC", "UTC", "UTC"];
+  const d = new Date(iso);
+  try {
+    const opt = { timeZone: tz, year: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+    return {
+      en: `${new Intl.DateTimeFormat("en-GB", { ...opt, month: "short" }).format(d)} (${en})`,
+      zh: `${new Intl.DateTimeFormat("zh-CN", { ...opt, month: "long" }).format(d)}（${zh}）`,
+    };
+  } catch {
+    const s = `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    return { en: s, zh: s };
+  }
+}
+
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const WELCOME_TEXT = {
+  en: {
+    hello: (n) => `Hello ${n},`,
+    intro: "Welcome to AIThoth. Here is what you need to start recording, and to sign in to egodash, the team dashboard.",
+    staffId: "Your staff ID",
+    staffIdNote: "It is also your egodash username.",
+    staffIdNoteNoAccount: "It goes on every take you record.",
+    username: "Your egodash username",
+    code: "Your staff code",
+    codeNote:
+      "Type it on the back screen keypad of a station to start your shift. It only unlocks the station: it is not your egodash password. Never share it or write it on the station.",
+    noCode: "Your Lead will give you your 4-digit staff code.",
+    setTitle: "Set your egodash password",
+    setNote: (exp) => `The link works once, until ${exp}. Choose a password of at least 10 characters; nobody else will know it.`,
+    setButton: "Set my password",
+    links: "egodash",
+    training: "Training",
+    first: "What to do first",
+    steps: [
+      "Open the link above and choose your password.",
+      "Sign in to egodash with your staff ID and that password.",
+      "Do the Training, starting with Recording basics.",
+      "At a station, type your staff code on the back screen to start your shift.",
+    ],
+    signInOther: "Sign in to egodash with your username (above) and that password.",
+    stepsNoAccount: [
+      "At a station, type your staff code on the back screen to start your shift.",
+      "Your Lead will show you how to record and will give you egodash access.",
+    ],
+    questions: (reply) => (reply ? "Questions? Ask your Lead, or reply to this email." : "Questions? Ask your Lead."),
+    expired: "If the link has expired, ask your Lead to send this email again.",
+  },
+  zh: {
+    hello: (n) => `${n}，你好：`,
+    intro: "欢迎加入 AIThoth。以下是开始录制、登录团队看板 egodash 所需的信息。",
+    staffId: "你的员工编号",
+    staffIdNote: "这也是你登录 egodash 的用户名。",
+    staffIdNoteNoAccount: "你录制的每一段都会带上这个编号。",
+    username: "你的 egodash 用户名",
+    code: "你的员工码",
+    codeNote: "在工作站背屏键盘上输入员工码，开始当班。它只用于解锁工作站，不是你的 egodash 密码。不要把员工码告诉别人，也不要写在工作站上。",
+    noCode: "主管会把你的 4 位员工码交给你。",
+    setTitle: "设置你的 egodash 密码",
+    setNote: (exp) => `链接只能使用一次，有效期至 ${exp}。密码至少 10 个字符，只有你自己知道。`,
+    setButton: "设置我的密码",
+    links: "egodash",
+    training: "培训",
+    first: "第一步做什么",
+    steps: [
+      "打开上面的链接，设置你的密码。",
+      "用员工编号和这个密码登录 egodash。",
+      "完成培训，从“录制基础”开始。",
+      "在工作站背屏上输入你的员工码，开始当班。",
+    ],
+    signInOther: "用上面的用户名和这个密码登录 egodash。",
+    stepsNoAccount: ["在工作站背屏上输入你的员工码，开始当班。", "主管会教你如何录制，并为你开通 egodash。"],
+    questions: (reply) => (reply ? "有问题请问你的主管，或直接回复这封邮件。" : "有问题请问你的主管。"),
+    expired: "如果链接已过期，请主管重新发送这封邮件。",
+  },
+};
+
+/**
+ * The welcome email, text and HTML, English then Chinese. Pure, for the tests.
+ * `pin` or `setup` may be missing (that part failed, or there is no account);
+ * a password never appears, because nobody but the person ever has one.
+ */
+export function welcomeEmail({ name, staffId, pin, setup, site, dashboardUrl, replyTo }) {
+  const exp = setup ? formatExpiry(setup.exp, site) : null;
+  // Someone whose account signs in with an email (a Lead who also records).
+  const otherLogin = setup && setup.login && normLogin(setup.login) !== normLogin(staffId) ? setup.login : null;
+  const stepsFor = (L) => (!setup ? L.stepsNoAccount : otherLogin ? L.steps.map((x, i) => (i === 1 ? L.signInOther : x)) : L.steps);
+  const idNote = (L) => (otherLogin ? `${L.username}: ${otherLogin}` : setup ? L.staffIdNote : L.staffIdNoteNoAccount);
+  const trainingUrl = `${dashboardUrl}#/training`;
+  const subject = "Welcome to AIThoth: your staff ID and staff code · 欢迎加入 AIThoth：员工编号和员工码";
+
+  const text = ["en", "zh"]
+    .map((lang) => {
+      const L = WELCOME_TEXT[lang];
+      const lines = [L.hello(name), "", L.intro, "", `${L.staffId}: ${staffId}`, `  ${idNote(L)}`, ""];
+      if (pin) lines.push(`${L.code}: ${pin}`, `  ${L.codeNote}`, "");
+      else lines.push(L.noCode, "");
+      if (setup) {
+        lines.push(`${L.setTitle}:`, `  ${setup.url}`, `  ${L.setNote(exp[lang])}`, "");
+        lines.push(`${L.links}: ${dashboardUrl}`, `${L.training}: ${trainingUrl}`, "");
+      }
+      lines.push(`${L.first}:`, ...stepsFor(L).map((s, i) => `  ${i + 1}. ${s}`), "");
+      if (setup) lines.push(L.expired);
+      lines.push(L.questions(!!replyTo));
+      return lines.join("\n");
+    })
+    .join("\n\n————————————————————\n\n");
+
+  const box = "border:1px solid #d9dde3;border-radius:10px;padding:14px 16px;margin:0 0 12px 0;background:#f7f8fa";
+  const label = "font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#5b6472;margin:0 0 4px 0";
+  const big = "font-family:Menlo,Consolas,monospace;font-size:26px;font-weight:700;letter-spacing:.12em;color:#111;margin:0";
+  const note = "font-size:13px;color:#4a5260;margin:6px 0 0 0;line-height:1.45";
+  const section = (lang) => {
+    const L = WELCOME_TEXT[lang];
+    const steps = stepsFor(L).map((s) => `<li style="margin:0 0 6px 0">${esc(s)}</li>`).join("");
+    return `<div lang="${lang === "zh" ? "zh-CN" : "en"}" style="margin:0 0 8px 0">
+<p style="margin:0 0 10px 0;font-size:15px">${esc(L.hello(name))}</p>
+<p style="margin:0 0 16px 0;font-size:15px;line-height:1.5">${esc(L.intro)}</p>
+<div style="${box}"><p style="${label}">${esc(L.staffId)}</p><p style="${big}">${esc(staffId)}</p><p style="${note}">${esc(idNote(L))}</p></div>
+${
+  pin
+    ? `<div style="${box}"><p style="${label}">${esc(L.code)}</p><p style="${big}">${esc(pin)}</p><p style="${note}">${esc(L.codeNote)}</p></div>`
+    : `<p style="${note}">${esc(L.noCode)}</p>`
+}
+${
+  setup
+    ? `<div style="${box}"><p style="${label}">${esc(L.setTitle)}</p>
+<p style="margin:8px 0"><a href="${esc(setup.url)}" style="display:inline-block;background:#2f5bea;color:#fff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px">${esc(L.setButton)}</a></p>
+<p style="${note}">${esc(L.setNote(exp[lang]))}</p></div>
+<p style="font-size:14px;margin:0 0 4px 0">${esc(L.links)}: <a href="${esc(dashboardUrl)}">${esc(dashboardUrl)}</a></p>
+<p style="font-size:14px;margin:0 0 14px 0">${esc(L.training)}: <a href="${esc(trainingUrl)}">${esc(trainingUrl)}</a></p>`
+    : ""
+}
+<p style="font-size:15px;font-weight:600;margin:14px 0 6px 0">${esc(L.first)}</p>
+<ol style="margin:0 0 12px 20px;padding:0;font-size:14px;line-height:1.5">${steps}</ol>
+${setup ? `<p style="${note}">${esc(L.expired)}</p>` : ""}
+<p style="${note}">${esc(L.questions(!!replyTo))}</p>
+</div>`;
+  };
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
+<body style="margin:0;padding:0;background:#ffffff">
+<div style="max-width:560px;margin:0 auto;padding:24px 18px;font-family:-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',Arial,sans-serif;color:#1d2330">
+<p style="font-size:13px;font-weight:700;letter-spacing:.08em;color:#2f5bea;margin:0 0 18px 0">EGODASH · AITHOTH</p>
+${section("en")}
+<hr style="border:none;border-top:1px solid #d9dde3;margin:22px 0">
+${section("zh")}
+</div></body></html>`;
+
+  return { subject, text, html };
+}
+
+/** A welcome-log entry: who emailed whom and when. Never the code or the link. */
+export function applyWelcomeLog(doc, entry) {
+  const sent = [...(doc.sent || []), entry];
+  return { ...doc, schemaVersion: 1, generatedAt: entry.at, sent: sent.slice(-WELCOME_MAX_LOG) };
+}
+
+/** The latest entry and the number of emails that went, per person. */
+export function welcomeSummary(doc) {
+  const out = {};
+  for (const e of doc.sent || []) {
+    const s = (out[e.operatorId] ||= { last: null, sent: 0 });
+    s.last = e;
+    if (e.ok) s.sent++;
+  }
+  return out;
+}
+
+export function accountIdFor(doc, staffId) {
+  const base =
+    String(staffId || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 56) || "staff";
+  let id = base;
+  for (let i = 2; doc.accounts[id]; i++) id = `${base}-${i}`;
+  return id;
+}
+
+/**
+ * The operator account for this person, made or reused, with a fresh invite.
+ * Reuses the account linked to them, or an unlinked operator account with
+ * their staff ID as login. Pure (the invite hash and salt come in), for the tests.
+ */
+export function applyStaffAccount(doc, op, whoRole, actor, nowIso, invite, registry) {
+  let a = Object.values(doc.accounts || {}).find((x) => x.operatorId === op.id) || null;
+  if (!a) {
+    const byLogin = findAccount(doc, op.code);
+    if (byLogin) {
+      if (byLogin.operatorId || byLogin.role !== "operator") {
+        throw new HttpError(409, `the login ${op.code} already belongs to account ${byLogin.id}`);
+      }
+      a = byLogin;
+    }
+  }
+  if (a && !canManage(whoRole, a.role)) {
+    throw new HttpError(403, `${op.name}'s account (${a.id}) is a ${a.role} account: a Dev sends its link from Accounts`);
+  }
+  if (a?.disabled) throw new HttpError(409, `${op.name}'s account (${a.id}) is disabled: enable it in Accounts first`);
+
+  let next = doc;
+  let created = false;
+  let rec;
+  if (a) {
+    rec = { ...a, operatorId: op.id };
+  } else {
+    const r = applyAccountUpsert(
+      doc,
+      { id: accountIdFor(doc, op.code), role: "operator", login: op.code, name: op.name, operatorId: op.id },
+      actor,
+      nowIso,
+    );
+    validateAccount(r.record, doc, registry);
+    rec = r.record;
+    next = r.doc;
+    created = true;
+  }
+  rec = { ...rec, invite };
+  next = { ...next, accounts: { ...next.accounts, [rec.id]: rec } };
+  return { doc: next, account: rec, created, hadPassword: !!a?.proofHash };
+}
+
+async function readWelcome(env) {
+  const key = env.WELCOME_KEY || WELCOME_KEY_DEFAULT;
+  const res = await s3Fetch({ method: "GET", ...s3Config(env, key) });
+  const empty = () => ({ schemaVersion: 1, generatedAt: null, sent: [] });
+  if (res.status === 404) return { doc: empty(), etag: null };
+  if (res.status === 403) {
+    // Not created yet reads as 403 without ListBucket: create it, create-only
+    // (see readTraining).
+    await res.arrayBuffer().catch(() => null);
+    const put = await writeRegistry(env, empty(), null, key);
+    if (put.ok) return { doc: empty(), etag: put.headers.get("etag") };
+    throw new HttpError(502, `welcome log read failed (S3 403; create answered ${put.status})`);
+  }
+  if (!res.ok) throw new HttpError(502, `welcome log read failed (S3 ${res.status})`);
+  try {
+    const doc = JSON.parse(await res.text());
+    doc.sent = doc.sent || [];
+    return { doc, etag: res.headers.get("etag") };
+  } catch {
+    throw new HttpError(500, "stored welcome log is not valid JSON; restore a prior S3 version");
+  }
+}
+
+async function casWelcome(env, mutate) {
+  const key = env.WELCOME_KEY || WELCOME_KEY_DEFAULT;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const { doc, etag } = await readWelcome(env);
+    const put = await writeRegistry(env, mutate(doc), etag, key);
+    if (put.ok) return;
+    lastStatus = put.status;
+    if (put.status !== 412 && put.status !== 409) throw new HttpError(502, `store rejected welcome log write (S3 ${put.status})`);
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1) + Math.random() * 40));
+  }
+  throw new HttpError(503, `welcome log too contended (last S3 ${lastStatus})`);
+}
+
+const failed = (e) => ({ ok: false, error: e instanceof HttpError ? e.message : String(e?.message || e) });
+
+/**
+ * Code, account + setup link, email: each part after the person is saved, each
+ * reported on its own. `opts`: {account, sendEmail, to, newCode, kind}.
+ */
+async function welcomePerson(env, who, op, registry, opts) {
+  const actor = who.sub;
+  const out = { code: null, account: { skipped: true }, setupLink: { skipped: true }, email: { skipped: true }, message: null };
+
+  // The staff code: kept if they have one, unless a new one was asked for.
+  try {
+    const { access } = await readAccess(env);
+    const have = access.pins[op.id];
+    if (have && !opts.newCode) out.code = { ok: true, pin: have, issued: false };
+    else out.code = { ok: true, pin: await issuePin(env, op.id, actor), issued: true, replaced: !!have };
+  } catch (e) {
+    out.code = failed(e);
+  }
+
+  // The account and its setup link, in one write.
+  let accountsDoc = null;
+  let setup = null;
+  if (opts.account) {
+    const code = randomHex(32);
+    const now = new Date();
+    const exp = new Date(now.getTime() + INVITE_TTL_SECONDS * 1000).toISOString();
+    const invite = { hash: await sha256Hex(code), salt: randomHex(16), exp, by: actor, at: now.toISOString() };
+    try {
+      const r = await casAccounts(env, async (doc) => {
+        accountsDoc = doc;
+        const x = applyStaffAccount(doc, op, who.role, actor, now.toISOString(), invite, registry);
+        return { next: x.doc, result: x };
+      });
+      out.account = { ok: true, id: r.account.id, login: r.account.login, created: r.created, hadPassword: r.hadPassword };
+      setup = { url: setupUrl(dashboardBase(env), r.account.login, code), exp, login: r.account.login };
+      out.setupLink = { ok: true, url: setup.url, exp };
+    } catch (e) {
+      out.account = failed(e);
+      out.setupLink = { ok: false, error: "no account, so no setup link" };
+    }
+  }
+
+  const pin = out.code.ok ? out.code.pin : null;
+  // The email goes out complete or not at all: half the details now and the
+  // rest in a second email is the confusing version.
+  const held = !pin ? "the staff code could not be issued" : opts.account && !setup ? "the egodash account could not be set up" : null;
+  if (opts.sendEmail && held) {
+    out.email = { ok: false, held: true, to: opts.to, error: `not sent, because ${held}: fix that, then send it again` };
+  }
+  if (!pin && !setup) return out;
+
+  // Replies go to whoever sent it, when their sign-in is an email address.
+  if (!accountsDoc) accountsDoc = (await readAccounts(env).catch(() => ({ doc: { accounts: {} } }))).doc;
+  const senderLogin = accountsDoc.accounts?.[actor]?.login || (EMAIL_RE.test(actor) ? actor : "");
+  const replyTo = EMAIL_RE.test(senderLogin) ? senderLogin : null;
+  const message = welcomeEmail({
+    name: op.name,
+    staffId: op.code,
+    pin,
+    setup,
+    site: op.site,
+    dashboardUrl: dashboardBase(env),
+    replyTo,
+  });
+  out.message = { subject: message.subject, text: message.text };
+
+  if (opts.sendEmail && !held) {
+    const at = new Date().toISOString();
+    const parts = [pin && "code", setup && "setupLink"].filter(Boolean);
+    try {
+      const sent = await sendEmail(env, { to: opts.to, replyTo, ...message });
+      out.email = { ok: true, to: opts.to, messageId: sent.messageId, at };
+    } catch (e) {
+      out.email = { ...failed(e), to: opts.to, at };
+    }
+    try {
+      const entry = {
+        operatorId: op.id,
+        staffId: op.code,
+        to: opts.to,
+        by: actor,
+        at,
+        kind: opts.kind || (out.account.created ? "access" : "resend"),
+        parts,
+        ok: !!out.email.ok,
+        ...(out.email.ok ? { messageId: out.email.messageId } : { error: out.email.error }),
+      };
+      await casWelcome(env, (doc) => applyWelcomeLog(doc, entry));
+    } catch (e) {
+      out.email.logError = failed(e).error;
+    }
+  }
+  return out;
+}
+
+/** The body's email choices, checked before anything is written. */
+function welcomeOptions(body, storedEmail, kind) {
+  const account = body.account !== false;
+  const sendEmail = body.sendEmail !== false;
+  const to = String(body.email ?? storedEmail ?? "").trim();
+  if (sendEmail && !EMAIL_RE.test(to)) {
+    throw new HttpError(400, "an email address is needed to email their details (or untick \"Email their details\")");
+  }
+  if (!sendEmail && to && !EMAIL_RE.test(to)) throw new HttpError(400, `"${to}" is not an email address`);
+  return { account, sendEmail, to: to || null, newCode: body.newCode === true, kind };
+}
+
+/** Save one operator record with the registry's compare-and-swap. */
+async function upsertOperator(env, record, actor, mustCreate = false) {
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const { registry, etag } = await readRegistry(env);
+    const same = registry.operators.find((o) => o.id === record.id);
+    if (mustCreate && same) throw new HttpError(409, `${same.name} (${same.code}) is already in Staff: use "Resend welcome email" there`);
+    const result = applyUpsert(registry, "operator", record, actor, new Date().toISOString());
+    const put = await writeRegistry(env, result.registry, etag);
+    if (put.ok) return result;
+    lastStatus = put.status;
+    if (put.status !== 412 && put.status !== 409) throw new HttpError(502, `store rejected write (S3 ${put.status})`);
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1) + Math.random() * 40));
+  }
+  throw new HttpError(503, `registry too contended, gave up after ${MAX_CAS_ATTEMPTS} attempts (last S3 ${lastStatus})`);
+}
+
+// ---------------------------------------------------------------------------
 // Authentication
 // ---------------------------------------------------------------------------
 //
@@ -1749,6 +2279,8 @@ export default {
               flags: cfg.bucket ? `s3://${cfg.bucket}/${env.FLAGS_KEY || FLAGS_KEY_DEFAULT}` : null,
               feedback: cfg.bucket ? `s3://${cfg.bucket}/${env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT}` : null,
               training: cfg.bucket ? `s3://${cfg.bucket}/${env.TRAINING_KEY || TRAINING_KEY_DEFAULT}` : null,
+              welcomeLog: cfg.bucket ? `s3://${cfg.bucket}/${env.WELCOME_KEY || WELCOME_KEY_DEFAULT}` : null,
+              email: { configured: mailConfig(env).configured, from: mailConfig(env).from, region: mailConfig(env).region, dashboard: dashboardBase(env) },
             signable: !!(cfg.accessKeyId && cfg.secretAccessKey && cfg.region),
             auth: {
               cloudflareAccess: !!(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD),
@@ -1989,6 +2521,86 @@ export default {
         if (op.state === "retired") return json({ error: `${op.name} is retired` }, 409, cors);
         const pin = await issuePin(env, operatorId, actor);
         return json({ ok: true, operatorId, pin }, 200, cors);
+      }
+
+      // Onboarding and welcome emails (see "Staff onboarding" above).
+      if (path === "/staff/access" && request.method === "GET") {
+        const [{ registry }, { doc: accountsDoc }, { doc: welcomeDoc }] = await Promise.all([
+          readRegistry(env),
+          readAccounts(env),
+          readWelcome(env),
+        ]);
+        const byOp = new Map(Object.values(accountsDoc.accounts).filter((a) => a.operatorId).map((a) => [a.operatorId, a]));
+        const summary = welcomeSummary(welcomeDoc);
+        const people = {};
+        for (const o of registry.operators) {
+          const a = byOp.get(o.id);
+          people[o.id] = {
+            account: a
+              ? {
+                  id: a.id,
+                  login: a.login,
+                  role: a.role,
+                  disabled: !!a.disabled,
+                  hasPassword: !!a.proofHash,
+                  invitePending: !!(a.invite && Date.parse(a.invite.exp) > Date.now()),
+                  inviteExp: a.invite?.exp || null,
+                }
+              : null,
+            welcome: summary[o.id]?.last || null,
+            emailsSent: summary[o.id]?.sent || 0,
+          };
+        }
+        const mail = mailConfig(env);
+        return json({ people, email: { configured: mail.configured, from: mail.from } }, 200, cors);
+      }
+      const wm = path === "/staff/onboard" ? null : /^\/staff\/([^/]+)\/welcome$/.exec(path);
+      if ((path === "/staff/onboard" || wm) && request.method === "POST") {
+        const raw = await request.text();
+        if (raw.length > MAX_BODY_BYTES) return json({ error: "body too large" }, 413, cors);
+        let body;
+        try {
+          body = JSON.parse(raw || "{}");
+        } catch {
+          return json({ error: "body is not valid JSON" }, 400, cors);
+        }
+        if (!body || typeof body !== "object") return json({ error: "body must be a JSON object" }, 400, cors);
+
+        if (!wm) {
+          // A new person: saved first; if that fails nothing else is tried.
+          const person = body.person;
+          if (!person || typeof person !== "object") return json({ error: "person is required" }, 400, cors);
+          const opts = welcomeOptions(body, person.email, "onboard");
+          const record = { ...person, email: opts.to || undefined, state: person.state || "active" };
+          const saved = await upsertOperator(env, record, actor, true);
+          const parts = await welcomePerson(env, who, saved.record, saved.registry, opts);
+          return json(
+            { ok: true, operatorId: saved.record.id, staffId: saved.record.code, name: saved.record.name, record: saved.record, person: { ok: true, created: true }, ...parts },
+            201,
+            cors,
+          );
+        }
+
+        // Someone already in Staff: give them egodash access, or send it again.
+        let { registry } = await readRegistry(env);
+        let op = registry.operators.find((o) => o.id === decodeURIComponent(wm[1]));
+        if (!op) return json({ error: `no person with id "${decodeURIComponent(wm[1])}"` }, 404, cors);
+        if (op.state === "retired") return json({ error: `${op.name} is retired` }, 409, cors);
+        const opts = welcomeOptions(body, op.email, null);
+        let person = { ok: true, updated: false };
+        if (opts.to && opts.to !== (op.email || "")) {
+          // Their Staff record keeps the address they were emailed at.
+          try {
+            const saved = await upsertOperator(env, { ...op, email: opts.to }, actor);
+            op = saved.record;
+            registry = saved.registry;
+            person = { ok: true, updated: true };
+          } catch (e) {
+            person = failed(e);
+          }
+        }
+        const parts = await welcomePerson(env, who, op, registry, opts);
+        return json({ ok: true, operatorId: op.id, staffId: op.code, name: op.name, person, ...parts }, 200, cors);
       }
 
       // Recording flags, favourites and approvals: admins only, never in the registry document.

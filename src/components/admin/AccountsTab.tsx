@@ -293,6 +293,10 @@ function NewAccount({
                   </option>
                 ))}
             </select>
+            <span className="text-xs text-text-dim">
+              Someone new? Add them in Staff › Add staff member: one step saves them, makes this account and emails them their details.
+              For someone already in Staff, "Give egodash access" on their row does the same.
+            </span>
           </label>
         ) : (
           <>

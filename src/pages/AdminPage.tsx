@@ -227,6 +227,7 @@ export function AdminPage() {
           referenceMs={referenceMs}
           canEdit={canEdit}
           refreshKey={saves}
+          onChanged={onSaved}
           onEdit={(r) => setEditing({ kind: "operator", record: r })}
         />
       )}

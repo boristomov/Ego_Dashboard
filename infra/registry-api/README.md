@@ -55,6 +55,9 @@ altogether and is the better option.)
 | `DELETE` | `/registry/<kind>/<id>` | yes | Retire it (`?hard=1` to remove) |
 | `GET` | `/staff/codes` | yes | Every person's 4-digit login code, and when it was issued |
 | `POST` | `/staff/<id>/code` | yes | Issue a new code for one person (the old one stops working) |
+| `POST` | `/staff/onboard` | Dev, Lead | `{person, account?, sendEmail?, email?}`: save a new person, issue their code, make their operator account with a setup link, email them; each part reported |
+| `POST` | `/staff/<id>/welcome` | Dev, Lead | `{account?, sendEmail?, email?, newCode?}`: the same for someone already in Staff ("Give egodash access", "Resend welcome email") |
+| `GET` | `/staff/access` | Dev, Lead | Per person: their egodash account (if any) and the last welcome email; whether email is set up |
 | `POST` | `/feedback/images` | yes | A JPEG (≤ 600 KB) for a feedback item → `{imageId}` |
 | `POST` | `/feedback` | yes | `{scope: person\|team, operatorId?, message, imageId?, takeId?, clip?}` → the item |
 | `GET` | `/feedback?days=30` | yes | Items, newest first, with station acknowledgements merged in |
@@ -80,6 +83,53 @@ and codes must never ride along. Codes are unique across staff and skip the
 guessable ones (`0000`, `1234`, `1111`, years). A hard delete removes the
 code; retiring a person keeps it on file, but the rigs refuse anyone whose
 state is not `active`.
+
+### Staff onboarding and welcome emails
+
+Adding someone is one step (Data operations › Staff › Add staff member,
+Devs and Leads): `POST /staff/onboard` saves the person, issues their staff
+code, makes their **operator** account (login = staff ID, linked by
+`operatorId`) with a one-time setup link (72 h), and emails them all of it in
+English and Chinese, with links to egodash and Training and what to do first.
+The email never holds a password: the person chooses one from the link.
+`POST /staff/<id>/welcome` does the same for someone already in Staff; it
+keeps their code unless `newCode` is set, and always makes a fresh link (the
+previous one stops working; a password they already set keeps working until
+they use the new link).
+
+Each part reports its own outcome (`person`, `code`, `account`, `setupLink`,
+`email`), and nothing that landed is rolled back. If the code or the account
+fails, the email is held back rather than sent half-complete. The response
+also carries the message text, so the dashboard can offer it to copy when it
+was not emailed. Emailing needs an address (400 before anything is saved);
+one typed for an existing person is saved on their Staff record.
+
+`_registry/welcome.json` logs who emailed whom and when, and whether SES took
+it (`{sent: [{operatorId, staffId, to, by, at, kind, parts, ok, messageId|error}]}`,
+last 5000). Never the code or the link. Created on first use like
+`training.json`. The account a Lead may touch is still only an operator one
+(`canManage`): a staff member whose account is a Lead's or Dev's gets their
+link from a Dev.
+
+Email goes through **Amazon SES** (v2 `SendEmail`, SigV4 like the S3 calls,
+pinned against botocore in the selftest) with its own key that can only send
+`From: egodash@aithoth.com`. Setup, once, in AWS CloudShell (us-west-2):
+`bash infra/registry-api/ses-setup.sh <test address>` (domain identity with
+DKIM records for GoDaddy, the sandbox test address, the IAM user and a policy
+simulation; `REQUEST_PRODUCTION=1` also asks AWS to lift the sandbox). Then on
+ego-registry:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `SES_ACCESS_KEY_ID` | secret | from `~/ego-registry-mailer-key.json` in CloudShell |
+| `SES_SECRET_ACCESS_KEY` | secret | same file |
+| `MAIL_FROM` | var | optional, default `egodash (AIThoth) <egodash@aithoth.com>` |
+| `SES_REGION` | var | optional, default `us-west-2` |
+| `DASHBOARD_URL` | var | optional, the link in the email; default `ALLOWED_ORIGIN`, else `https://egodash.aithoth.com/` |
+
+Without the two secrets everything but the email still happens, and `/health`
+says `email.configured: false`. Replies go to the Lead or Dev who sent it when
+their sign-in is an email address.
 
 ### Recording flags
 
@@ -307,7 +357,7 @@ rather than as a 500 on somebody's first save.
 ## Tests
 
 ```bash
-node infra/registry-api/selftest.mjs      # 39 checks, no deploy, no AWS
+node infra/registry-api/selftest.mjs      # 70 checks, no deploy, no AWS
 ```
 
 Covers the merge and validation rules above, plus the SigV4 signing. Signing

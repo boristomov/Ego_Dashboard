@@ -451,6 +451,7 @@ export function SaveBar({
   error,
   disabled,
   disabledReason,
+  saveLabel,
 }: {
   onSave: () => void;
   onCancel: () => void;
@@ -460,6 +461,8 @@ export function SaveBar({
   error?: string | null;
   disabled?: boolean;
   disabledReason?: string;
+  /** The save button's label; "Save" when not given. */
+  saveLabel?: string;
 }) {
   return (
     <div className="mt-5 border-t border-border pt-3">
@@ -500,7 +503,7 @@ export function SaveBar({
               </>
             ) : (
               <>
-                <Save size={13} /> Save
+                <Save size={13} /> {saveLabel || "Save"}
               </>
             )}
           </button>
