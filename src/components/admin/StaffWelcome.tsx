@@ -9,7 +9,7 @@
 import { useState } from "react";
 import { Check, CircleAlert, CircleCheck, CircleMinus, Copy, Loader2, Mail, Send, UserPlus } from "lucide-react";
 import type { Operator } from "../../lib/registry";
-import { EMAIL_RE, welcomeStaff, type OnboardResult, type StaffAccessPerson } from "../../lib/onboardingApi";
+import { EMAIL_RE, sendWelcomePreview, welcomeStaff, type OnboardResult, type StaffAccessPerson } from "../../lib/onboardingApi";
 import { Field, Modal, Note, Text } from "./formKit";
 
 type Tone = "ok" | "err" | "off";
@@ -245,6 +245,55 @@ export function WelcomeDialog({
           </div>
         </div>
       )}
+    </Modal>
+  );
+}
+
+/** Send the welcome email with sample details to any address, to see what new staff receive. */
+export function WelcomePreviewDialog({ onClose }: { onClose: () => void }) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const ok = EMAIL_RE.test(email.trim());
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await sendWelcomePreview(email.trim());
+      setSentTo(r.to);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not send it");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Preview the welcome email" subtitle="Sample details: nobody is registered" icon={Mail} onClose={onClose} width="max-w-md">
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-text-muted">
+          Sends the email new staff get, filled with a sample name, staff ID and code. The button in it only opens egodash.
+        </p>
+        <Field label="Send to" required>
+          <Text value={email} onChange={setEmail} placeholder="you@example.com" />
+        </Field>
+        {sentTo && <Note>Sent to {sentTo}. It should arrive within a minute (check spam the first time).</Note>}
+        {error && <Note kind="err">{error}</Note>}
+        <div className="mt-1 flex justify-end gap-2">
+          <button className="btn !px-4 !py-2 !text-sm" onClick={onClose} disabled={busy}>
+            {sentTo ? "Done" : "Cancel"}
+          </button>
+          <button
+            className="btn !border-accent/50 !bg-accent/15 !px-4 !py-2 !text-sm !text-accent-hover disabled:opacity-40"
+            disabled={busy || !ok}
+            onClick={() => void send()}
+          >
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} {sentTo ? "Send again" : "Send preview"}
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

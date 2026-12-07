@@ -55,6 +55,11 @@ export function welcomeStaff(operatorId: string, choices: WelcomeChoices): Promi
   return post(`/staff/${encodeURIComponent(operatorId)}/welcome`, choices);
 }
 
+/** The welcome email with sample details, to `email`. Registers nobody. */
+export function sendWelcomePreview(email: string): Promise<{ ok: true; to: string; subject: string }> {
+  return post("/staff/welcome/preview", { email });
+}
+
 export type WelcomeLogEntry = {
   operatorId: string;
   staffId: string;

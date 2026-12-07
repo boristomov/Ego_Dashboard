@@ -1621,15 +1621,16 @@ function welcomeSteps(setup, otherLogin) {
  *
  * Table layout and inline styles, because that is what Outlook and Gmail render.
  */
-export function welcomeEmail({ name, staffId, pin, setup, site, dashboardUrl, replyTo }) {
+export function welcomeEmail({ name, staffId, pin, setup, site, dashboardUrl, replyTo, preview = false }) {
   const exp = setup ? formatExpiry(setup.exp, site) : null;
   const trainingUrl = `${dashboardUrl}#/training`;
   const otherLogin = setup && setup.login && normLogin(setup.login) !== normLogin(staffId) ? setup.login : null;
   const steps = welcomeSteps(setup, otherLogin);
-  const subject = setup ? "Welcome to AIThoth: your egodash login and staff code" : "Welcome to AIThoth: your staff ID and staff code";
+  const subject = (preview ? "[Preview] " : "") + (setup ? "Welcome to AIThoth: your egodash login and staff code" : "Welcome to AIThoth: your staff ID and staff code");
   const help = replyTo ? "Questions? Reply to this email or ask your Lead." : "Questions? Ask your Lead.";
 
   const text = [
+    ...(preview ? ["PREVIEW: sample details. Nobody was registered and the link only opens egodash.", ""] : []),
     `Hello ${name},`,
     "",
     "Welcome to the AIThoth data collection team. Here is everything you need for your first shift.",
@@ -1699,6 +1700,7 @@ export function welcomeEmail({ name, staffId, pin, setup, site, dashboardUrl, re
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eceef5">Your staff ID${pin ? ", staff code" : ""}${setup ? " and a link to set your egodash password" : ""}.</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#eceef5" style="background:#eceef5"><tr><td align="center" style="padding:28px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px">
+${preview ? `<tr><td style="padding:0 0 10px 0;font:600 12px/1.4 ${FONT};color:#5b6178;text-align:center">Preview with sample details. Nobody was registered, and the button only opens egodash.</td></tr>` : ""}
 <tr><td class="pad" bgcolor="${INK}" style="background:${INK};background-image:linear-gradient(135deg,#0b1020 0%,#1a1650 58%,#3a1f86 100%);border-radius:18px 18px 0 0;padding:30px 34px 34px 34px">
 <p style="font:800 12px/1 ${FONT};letter-spacing:.34em;color:#b3a6ff;margin:0">EGODASH</p>
 <p style="font:800 28px/1.2 ${FONT};color:#ffffff;margin:22px 0 0 0">Welcome aboard, ${esc(name)}.</p>
@@ -2600,6 +2602,28 @@ export default {
           };
         }
         return json({ people, email: await emailStatus(env, true) }, 200, cors);
+      }
+      // The welcome email with sample details, to see what people receive. Registers nobody, logs nothing.
+      if (path === "/staff/welcome/preview" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const to = String(body?.email || "").trim();
+        if (!EMAIL_RE.test(to)) return json({ error: "an email address is needed" }, 400, cors);
+        const { doc } = await readAccounts(env).catch(() => ({ doc: { accounts: {} } }));
+        const senderLogin = doc.accounts?.[actor]?.login || "";
+        const replyTo = EMAIL_RE.test(senderLogin) ? senderLogin : null;
+        const base = dashboardBase(env);
+        const msg = welcomeEmail({
+          name: "Alex Sample",
+          staffId: "MY-000",
+          pin: "4821",
+          setup: { url: base, exp: new Date(Date.now() + INVITE_TTL_SECONDS * 1000).toISOString(), login: "MY-000" },
+          site: "Malaysia",
+          dashboardUrl: base,
+          replyTo,
+          preview: true,
+        });
+        await sendEmail(env, { to, replyTo, ...msg });
+        return json({ ok: true, to, subject: msg.subject }, 200, cors);
       }
       const wm = path === "/staff/onboard" ? null : /^\/staff\/([^/]+)\/welcome$/.exec(path);
       if ((path === "/staff/onboard" || wm) && request.method === "POST") {

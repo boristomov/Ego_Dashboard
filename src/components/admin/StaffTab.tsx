@@ -17,7 +17,7 @@ import {
 import { stationStatus, type StationHeartbeat } from "../../lib/stations";
 import { fetchStaffCodes, regenerateStaffCode, type StaffCodes } from "../../lib/registryApi";
 import { fetchStaffAccess, type StaffAccess, type StaffAccessPerson } from "../../lib/onboardingApi";
-import { WelcomeDialog } from "./StaffWelcome";
+import { WelcomeDialog, WelcomePreviewDialog } from "./StaffWelcome";
 import { useAuth } from "../../context/Auth";
 import { fetchTeamTraining, type TeamPerson } from "../../lib/trainingApi";
 import { allCourses } from "../../lib/training/progress";
@@ -60,6 +60,7 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
   // /staff/access yet leaves this null: the column shows "—", no buttons.
   const [access, setAccess] = useState<StaffAccess | null>(null);
   const [welcoming, setWelcoming] = useState<Operator | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const loadAccess = useCallback(() => {
     if (!canEdit) return;
     fetchStaffAccess()
@@ -134,6 +135,11 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
           <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />
           Show retired
         </label>
+        {canEdit && access?.email.configured && (
+          <button className={BTN} onClick={() => setPreviewing(true)} title="Send the welcome email with sample details; registers nobody">
+            <Mail size={16} /> Email a preview
+          </button>
+        )}
         {canEdit && codes && (
           <button className={BTN} onClick={() => setRevealAll((v) => !v)}>
             {revealAll ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -224,6 +230,7 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
         </div>
       )}
 
+      {previewing && <WelcomePreviewDialog onClose={() => setPreviewing(false)} />}
       {welcoming && (
         <WelcomeDialog
           op={welcoming}

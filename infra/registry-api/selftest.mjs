@@ -1300,6 +1300,20 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     sesMode = "ok";
     resetGraphToken();
 
+    // A preview: one email with sample details, nothing registered or logged.
+    const docsBefore = ["_registry/registry.json", "_registry/accounts.json", "_registry/access.json", "_registry/welcome.json"].map((k) => store.get(k).body);
+    const sendsBeforePreview = sesCalls.length;
+    eq((await call("/staff/welcome/preview", { email: "nope" })).status, 400, "preview needs an address");
+    eq((await call("/staff/welcome/preview", { email: "p@example.com" }, op)).status, 403, "operators cannot send previews");
+    const pv = await call("/staff/welcome/preview", { email: "p@example.com" });
+    const pvMail = sesCalls.at(-1).body.message;
+    eq(
+      [pv.status, sesCalls.length - sendsBeforePreview, pvMail.toRecipients[0].emailAddress.address, pvMail.subject.startsWith("[Preview] "), pvMail.body.content.includes("Nobody was registered")],
+      [200, 1, "p@example.com", true, true],
+      "preview sent",
+    );
+    eq(["_registry/registry.json", "_registry/accounts.json", "_registry/access.json", "_registry/welcome.json"].map((k) => store.get(k).body), docsBefore, "preview changes nothing");
+
     // A disabled account: the email is held rather than sent half-complete.
     const accts = get("_registry/accounts.json");
     accts.accounts["my-002"].disabled = true;
