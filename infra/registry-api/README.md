@@ -174,9 +174,10 @@ like flags), keyed by the person's Staff id (or `acct:<account>` for someone
 not in Staff). A pass stores the lesson's content version, so when a lesson or
 a project's rules change the dashboard shows "review" instead of done.
 
-Required courses are worked out here: `basics` for every active person in
-Staff, plus `project:<id>` for each active project whose sites include the
-person's site or that the person has a personal assignment to.
+Required courses are worked out here: the core courses `basics` (Recording
+basics) and `quality` (Data quality) for every active person in Staff, plus
+`project:<id>` for each active project whose sites include the person's site or
+that the person has a personal assignment to.
 
 There is nothing to seed: a first read that gets 403 (a missing key, without
 `ListBucket`) creates the document with `If-None-Match: *`; if that create is

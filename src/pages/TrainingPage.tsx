@@ -12,6 +12,7 @@ import {
   GraduationCap,
   Loader2,
   RotateCcw,
+  ShieldCheck,
   Users,
 } from "lucide-react";
 import { useAuth } from "../context/Auth";
@@ -45,6 +46,7 @@ import { ScaledScreen, TWIN_URL } from "./TwinPage";
  *   /training/team                 everyone's progress (Leads, Devs)
  *   /training/practice             the station UI twin
  *   /training/basics[/<lesson>]    Recording basics
+ *   /training/quality[/<lesson>]   Data quality
  *   /training/project/<id>[/<lesson>]
  */
 export function TrainingPage() {
@@ -72,10 +74,11 @@ export function TrainingPage() {
   } else if (parts[0] === "practice") {
     section = "practice";
     body = <Practice lang={lang} available={twin} />;
-  } else if (parts[0] === "basics" || parts[0] === "project") {
+  } else if (parts[0] === "project" || courses.some((c) => c.kind === "core" && c.id === parts[0])) {
     section = "course";
-    const courseId = parts[0] === "basics" ? "basics" : `project:${parts[1] || ""}`;
-    const lessonId = parts[0] === "basics" ? parts[1] : parts[2];
+    const core = parts[0] !== "project";
+    const courseId = core ? parts[0] : `project:${parts[1] || ""}`;
+    const lessonId = core ? parts[1] : parts[2];
     const course = courseById(courses, courseId);
     if (!course) {
       body = mine.loading ? <Loading /> : <NotFound lang={lang} />;
@@ -123,7 +126,7 @@ export function TrainingPage() {
   }
 
   return (
-    <div className="mx-auto grid w-full max-w-5xl gap-5 py-2">
+    <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-5 py-2">
       <div className="flex flex-wrap items-center gap-3">
         <div className="grid h-11 w-11 place-items-center rounded-2xl border border-accent/30 bg-accent/10 text-accent-hover">
           <GraduationCap size={22} />
@@ -291,13 +294,13 @@ function CourseCard({ course, passes, lang, required }: { course: Course; passes
   const L = (k: keyof typeof UI) => UI[k][lang];
   const p = courseProgress(course, passes);
   const minutes = course.lessons.reduce((a, l) => a + l.minutes, 0);
-  const Icon = course.kind === "basics" ? BookOpen : Briefcase;
+  const Icon = course.id === "basics" ? BookOpen : course.id === "quality" ? ShieldCheck : Briefcase;
   const target = p.next ? lessonPath(course, p.next) : coursePath(course);
   const cta = p.state === "done" ? L("open") : p.state === "todo" ? L("start") : p.review && p.done + p.review === p.total ? L("review") : L("continue");
   return (
     <div className="flex flex-col gap-3 rounded-2xl border border-border bg-panel/60 p-4">
       <div className="flex items-start gap-3">
-        <div className={`grid h-10 w-10 flex-shrink-0 place-items-center rounded-xl ${course.kind === "basics" ? "bg-accent/10 text-accent-hover" : "bg-cyan-500/10 text-cyan-300"}`}>
+        <div className={`grid h-10 w-10 flex-shrink-0 place-items-center rounded-xl ${course.id === "basics" ? "bg-accent/10 text-accent-hover" : course.id === "quality" ? "bg-ok/10 text-emerald-300" : "bg-cyan-500/10 text-cyan-300"}`}>
           <Icon size={19} />
         </div>
         <div className="min-w-0 flex-1">
@@ -350,7 +353,7 @@ function CourseView({ course, lang, passes, required }: { course: Course; lang: 
   const L = (k: keyof typeof UI) => UI[k][lang];
   const p = courseProgress(course, passes);
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <Link to="/training" className="inline-flex w-fit items-center gap-1 text-sm text-text-muted hover:text-text">
         <ArrowLeft size={15} /> {L("training")}
       </Link>
@@ -369,7 +372,7 @@ function CourseView({ course, lang, passes, required }: { course: Course; lang: 
           </div>
         </div>
       </div>
-      <ol className="grid gap-2">
+      <ol className="grid grid-cols-1 gap-2">
         {course.lessons.map((l, i) => {
           const s = lessonState(course, l, passes);
           const at = passes[passKey(course.id, l.id)]?.at;
@@ -388,7 +391,7 @@ function CourseView({ course, lang, passes, required }: { course: Course; lang: 
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block font-medium">{tr(l.title, lang)}</span>
-                  <span className="block truncate text-sm text-text-muted">{tr(l.summary, lang)}</span>
+                  <span className="block text-sm text-text-muted">{tr(l.summary, lang)}</span>
                 </span>
                 <span className="hidden flex-shrink-0 text-right text-xs text-text-dim sm:block">
                   ~{l.minutes} {L("min")}

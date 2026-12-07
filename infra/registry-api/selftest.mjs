@@ -881,8 +881,8 @@ const TR_REG = {
 };
 
 check("training: required courses follow site and personal assignments", () => {
-  eq(requiredCourses(TR_REG, TR_REG.operators[0]), ["basics", "project:wirestock-my"], "Malaysia: basics + Wirestock MY; a retired assignment and a closed project don't count");
-  eq(requiredCourses(TR_REG, TR_REG.operators[1]), ["basics", "project:lab"], "Beijing lead assigned to Lab");
+  eq(requiredCourses(TR_REG, TR_REG.operators[0]), ["basics", "quality", "project:wirestock-my"], "Malaysia: basics + Wirestock MY; a retired assignment and a closed project don't count");
+  eq(requiredCourses(TR_REG, TR_REG.operators[1]), ["basics", "quality", "project:lab"], "Beijing lead assigned to Lab");
   eq(requiredCourses(TR_REG, TR_REG.operators[2]), [], "retired: nothing");
   eq(requiredCourses(TR_REG, null), [], "no Staff link: nothing required");
 });
@@ -907,6 +907,9 @@ check("training: a pass is recorded for the caller, all answers right", () => {
   rejects(() => applyTrainingPass(empty, who, null, { ...body, courseId: "hack/../x" }, T0), 400, "courseId");
   rejects(() => applyTrainingPass(empty, who, null, { ...body, lessonId: "Bad Id" }, T0), 400, "lessonId");
   rejects(() => applyTrainingPass(empty, who, null, { ...body, version: "" }, T0), 400, "version");
+  const q = applyTrainingPass(empty, who, TR_REG.operators[0], { ...body, courseId: "quality", lessonId: "vary-takes" }, T0);
+  eq(Object.keys(q.doc.people["op-a"].lessons), ["quality/vary-takes"], "Data quality is a course too");
+  rejects(() => applyTrainingPass(empty, who, null, { ...body, courseId: "qualityx" }, T0), 400, "courseId");
   const dev = applyTrainingPass(empty, { sub: "boris", role: "dev", op: null, name: "Boris" }, null, { ...body, courseId: "project:wirestock-my" }, T0);
   eq(Object.keys(dev.doc.people), ["acct:boris"], "no Staff link: keyed by account");
 });
@@ -935,7 +938,7 @@ check("training: the team view lists Staff with their requirements, then other a
   const accounts = { accounts: { ana: { id: "ana", role: "operator", operatorId: "op-a", proofHash: "h" } } };
   const team = trainingTeam(doc, TR_REG, accounts);
   eq(team.map((p) => p.key), ["op-a", "op-b", "acct:boris"], "retired Staff and empty accounts left out");
-  eq([team[0].account, team[0].required, Object.keys(team[0].lessons)], [{ id: "ana", role: "operator", hasPassword: true }, ["basics", "project:wirestock-my"], ["basics/a"]], "Ana");
+  eq([team[0].account, team[0].required, Object.keys(team[0].lessons)], [{ id: "ana", role: "operator", hasPassword: true }, ["basics", "quality", "project:wirestock-my"], ["basics/a"]], "Ana");
   eq(team[1].account, null, "Bo has no account: cannot sign in to train");
 });
 
@@ -975,7 +978,7 @@ await checkAsync("training: routes for an operator, a client, a Lead and View as
     const post = (path, body, tok, headers = {}) => call(path, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } }, tok);
 
     const mine = await (await call("/training")).json();
-    eq([mine.person.key, mine.person.tracked, mine.required, mine.projects.map((p) => p.id)], ["op-a", true, ["basics", "project:wirestock-my"], ["wirestock-my", "lab"]], "operator reads its own");
+    eq([mine.person.key, mine.person.tracked, mine.required, mine.projects.map((p) => p.id)], ["op-a", true, ["basics", "quality", "project:wirestock-my"], ["wirestock-my", "lab"]], "operator reads its own");
     const pass = await post("/training/pass", { courseId: "basics", lessonId: "your-station", version: "abc", correct: 3, total: 3, attempts: 1 }, op);
     eq(pass.status, 200, "operator records a pass");
     eq(Object.keys((await (await call("/training")).json()).person.lessons), ["basics/your-station"], "and reads it back");

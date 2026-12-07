@@ -3,7 +3,7 @@
  * drawn inline so they work offline, scale on a phone and speak both languages.
  * Screen wording matches the station UI (ThothAI_FRONTEND).
  */
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { Lang, TrainingProject, Visual } from "../../lib/training/types";
 import { ruleLines } from "../../lib/training/projects";
 
@@ -94,6 +94,20 @@ export function TrainingVisual({ visual, lang, project }: { visual: Visual; lang
       return <RuleBreaks {...ctx} min={num("min", 15)} />;
     case "rule-card":
       return <RuleCard {...ctx} project={project} />;
+    case "quality-lean":
+      return <QualityLean {...ctx} />;
+    case "quality-dark":
+      return <QualityDark {...ctx} />;
+    case "quality-mess":
+      return <QualityMess {...ctx} />;
+    case "quality-people":
+      return <QualityPeople {...ctx} />;
+    case "variety-prev":
+      return <VarietyPrev {...ctx} />;
+    case "variety-compare":
+      return <VarietyCompare {...ctx} />;
+    case "variety-axes":
+      return <VarietyAxes {...ctx} />;
     default:
       return null;
   }
@@ -1279,6 +1293,530 @@ function RuleCard({ L, lang, project }: Ctx & { project?: TrainingProject }) {
           </Txt>
         </g>
       ))}
+    </Svg>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Data quality: a work surface seen from the glasses
+// ---------------------------------------------------------------------------
+
+type PropKind = "plate" | "food" | "bowl" | "cup" | "cloth" | "sponge" | "crumbs" | "spill" | "box" | "stack";
+type Prop = { k: PropKind; x: number; y: number; s?: number; c?: string; r?: number };
+type Light = "on" | "dark" | "warm";
+type Texture = "grain" | "check" | "stripe" | "plain";
+
+/** One item on the table; (x, y) is its centre, u the scene's scale. */
+function PropShape({ p, x, y, u }: { p: Prop; x: number; y: number; u: number }) {
+  const s = u * (p.s || 1);
+  const at = `translate(${x} ${y}) rotate(${p.r || 0}) scale(${s})`;
+  switch (p.k) {
+    case "plate":
+    case "food":
+      return (
+        <g transform={at}>
+          <circle r={15} fill="#e5e7eb" stroke="#9ca3af" strokeWidth={1} />
+          <circle r={9.5} fill="none" stroke="#cbd5e1" strokeWidth={1} />
+          {p.k === "food" && (
+            <g>
+              <circle cx={-3} cy={-2} r={3} fill="#b45309" />
+              <circle cx={3} cy={2} r={2.4} fill="#dc2626" />
+              <circle cx={1} cy={-5} r={1.6} fill="#a16207" />
+              <circle cx={-5} cy={4} r={1.8} fill="#92400e" />
+            </g>
+          )}
+        </g>
+      );
+    case "stack":
+      return (
+        <g transform={at}>
+          <circle cx={3} cy={3} r={15} fill="#d1d5db" stroke="#9ca3af" strokeWidth={1} />
+          <circle cx={1.5} cy={1.5} r={15} fill="#e5e7eb" stroke="#9ca3af" strokeWidth={1} />
+          <circle r={15} fill="#f3f4f6" stroke="#9ca3af" strokeWidth={1} />
+          <circle r={9.5} fill="none" stroke="#cbd5e1" strokeWidth={1} />
+        </g>
+      );
+    case "bowl":
+      return (
+        <g transform={at}>
+          <circle r={12} fill={p.c || "#bfdbfe"} stroke="#60a5fa" strokeWidth={1} />
+          <circle r={7.5} fill="#93c5fd" />
+        </g>
+      );
+    case "cup":
+      return (
+        <g transform={at}>
+          <rect x={6} y={-2.5} width={6} height={5} rx={2} fill="#e2e8f0" stroke="#94a3b8" strokeWidth={0.8} />
+          <circle r={7.5} fill="#f8fafc" stroke="#94a3b8" strokeWidth={1} />
+          <circle r={5} fill={p.c || "#78350f"} />
+        </g>
+      );
+    case "cloth":
+      return <rect transform={at} x={-16} y={-12} width={32} height={24} rx={3} fill={p.c || "#2dd4bf"} stroke="#0f766e" strokeWidth={0.8} />;
+    case "sponge":
+      return (
+        <g transform={at}>
+          <rect x={-11} y={-7} width={22} height={14} rx={2} fill="#facc15" />
+          <rect x={-11} y={-7} width={22} height={4.5} rx={2} fill="#16a34a" />
+        </g>
+      );
+    case "crumbs":
+      return (
+        <g transform={at} fill={p.c || "#d6a35c"}>
+          {[[-8, -3], [-3, 4], [2, -6], [6, 2], [10, -1], [-1, -1], [4, 7], [-6, 7], [12, 6]].map(([cx, cy], i) => (
+            <circle key={i} cx={cx} cy={cy} r={i % 3 === 0 ? 2 : 1.4} />
+          ))}
+        </g>
+      );
+    case "spill":
+      return <path transform={at} d="M-16 -2 C-14 -12 2 -12 8 -8 C16 -6 18 4 10 8 C4 13 -8 12 -12 6 C-18 4 -18 1 -16 -2 Z" fill="#93c5fd" opacity={0.55} />;
+    case "box":
+      return <rect transform={at} x={-13} y={-9} width={26} height={18} rx={2} fill={p.c || "#a78bfa"} stroke="#6d28d9" strokeWidth={0.8} />;
+  }
+}
+
+/**
+ * A hand reaching in from the bottom of the picture, forearm included.
+ * Seen from above with the palm down, so the left hand is drawn mirrored
+ * (thumb towards the middle).
+ */
+function ArmHand({ x, y, s = 1, left = false, rotate = 0, up, armTo }: { x: number; y: number; s?: number; left?: boolean; rotate?: number; up?: boolean[]; armTo: [number, number] }) {
+  const th = (rotate * Math.PI) / 180;
+  const lx = (left ? 1 : -1) * s;
+  const ly = 30 * s;
+  const wx = x + lx * Math.cos(th) - ly * Math.sin(th);
+  const wy = y + lx * Math.sin(th) + ly * Math.cos(th);
+  return (
+    <g>
+      <line x1={wx} y1={wy} x2={armTo[0]} y2={armTo[1]} stroke={C.skinDark} strokeWidth={26 * s} strokeLinecap="round" />
+      <line x1={wx} y1={wy} x2={armTo[0]} y2={armTo[1]} stroke={C.skin} strokeWidth={24 * s} strokeLinecap="round" />
+      <Hand x={x} y={y} s={s} mirror={left} rotate={rotate} up={up} />
+    </g>
+  );
+}
+
+/** The picture in the glasses: a table seen from above, with props, hands and the room's light. */
+function Scene({
+  x,
+  y,
+  w,
+  h,
+  surface = "#7c5a3d",
+  texture = "grain",
+  props = [],
+  light = "on",
+  frame = C.border,
+  children,
+}: {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  surface?: string;
+  texture?: Texture;
+  props?: Prop[];
+  light?: Light;
+  frame?: string;
+  children?: ReactNode;
+}) {
+  const id = `tr-sc-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const u = w / 240;
+  const tx = x + w * 0.05;
+  const tw = w * 0.9;
+  const th = h * 0.84;
+  return (
+    <g>
+      <defs>
+        <clipPath id={id}>
+          <rect x={x} y={y} width={w} height={h} rx={8} />
+        </clipPath>
+      </defs>
+      <g clipPath={`url(#${id})`}>
+        <rect x={x} y={y} width={w} height={h} fill="#3a404c" />
+        <rect x={tx} y={y - 8} width={tw} height={th + 8} rx={6 * u} fill={surface} />
+        {texture === "grain" &&
+          [0.18, 0.36, 0.52, 0.7, 0.86].map((f, i) => (
+            <path key={i} d={`M${tx} ${y + th * f} C${tx + tw * 0.3} ${y + th * f - 4 * u} ${tx + tw * 0.6} ${y + th * f + 4 * u} ${tx + tw} ${y + th * f - 2 * u}`} stroke="#000" strokeOpacity={0.16} strokeWidth={1.2} fill="none" />
+          ))}
+        {texture === "check" &&
+          Array.from({ length: 12 * 6 }, (_, i) => {
+            const cx = i % 12;
+            const cy = Math.floor(i / 12);
+            return (cx + cy) % 2 === 0 ? <rect key={i} x={tx + (cx * tw) / 12} y={y + (cy * th) / 6} width={tw / 12} height={th / 6} fill="#fff" fillOpacity={0.22} /> : null;
+          })}
+        {texture === "stripe" &&
+          Array.from({ length: 9 }, (_, i) => <rect key={i} x={tx + (i * tw) / 9} y={y} width={tw / 18} height={th} fill="#000" fillOpacity={0.14} />)}
+        {props.map((p, i) => (
+          <PropShape key={i} p={p} x={x + p.x * w} y={y + p.y * h} u={u} />
+        ))}
+        {children}
+        {light === "dark" && (
+          <g>
+            <rect x={x} y={y} width={w} height={h} fill="#05060a" opacity={0.74} />
+            {Array.from({ length: 40 }, (_, i) => (
+              <circle key={i} cx={x + ((i * 53) % 97) / 97 * w} cy={y + ((i * 31) % 59) / 59 * h} r={0.9} fill="#9ca3af" opacity={0.35} />
+            ))}
+          </g>
+        )}
+        {light === "warm" && <rect x={x} y={y} width={w} height={h} fill="#f59e0b" opacity={0.13} />}
+      </g>
+      <rect x={x} y={y} width={w} height={h} rx={8} fill="none" stroke={frame} strokeWidth={2} />
+    </g>
+  );
+}
+
+function Bulb({ x, y, s = 1, on = true }: { x: number; y: number; s?: number; on?: boolean }) {
+  const c = on ? "#fde047" : C.dim;
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`}>
+      {on && [0, 45, 90, 135, 180, 225, 270, 315].map((a) => <line key={a} x1={0} y1={-15} x2={0} y2={-20} stroke={c} strokeWidth={2} strokeLinecap="round" transform={`rotate(${a})`} />)}
+      <circle r={10} fill={on ? `${c}55` : "none"} stroke={c} strokeWidth={2} />
+      <rect x={-4} y={10} width={8} height={5} rx={1} fill={C.muted} />
+    </g>
+  );
+}
+
+/** ✓ / ✗ and a short title over a picture. */
+function Verdict({ x, y, ok, title }: { x: number; y: number; ok: boolean; title: string }) {
+  return (
+    <g>
+      <Check x={x + 11} y={y} ok={ok} r={10} />
+      <Txt x={x + 28} y={y + 1} anchor="start" size={13} weight={700} color={ok ? "#bbf7d0" : "#fecaca"}>
+        {title}
+      </Txt>
+    </g>
+  );
+}
+
+function QualityLean({ L }: Ctx) {
+  const W = 250;
+  const H = 150;
+  return (
+    <Svg h={262} label={L("Leaning on the table vs. a free hand that helps", "倚靠桌面与空手协助的对比")}>
+      <Verdict x={20} y={22} ok={false} title={L("Hand holding you up", "用手撑住身体")} />
+      <Scene x={20} y={40} w={W} h={H} props={[{ k: "cloth", x: 0.62, y: 0.42, r: -12 }, { k: "cup", x: 0.84, y: 0.2 }]}>
+        <ArmHand x={20 + W * 0.3} y={40 + H * 0.46} s={0.82} left rotate={18} armTo={[20 + W * 0.18, 40 + H + 20]} />
+        <ArmHand x={20 + W * 0.64} y={40 + H * 0.34} s={0.82} rotate={-10} armTo={[20 + W * 0.74, 40 + H + 20]} />
+        <ellipse cx={20 + W * 0.29} cy={40 + H * 0.5} rx={34} ry={36} fill="none" stroke={C.err} strokeWidth={3} />
+      </Scene>
+      <Txt x={20 + W / 2} y={208} size={12} color="#fecaca">
+        {L("Palm flat on the table, taking your weight", "手掌平压在桌上，承担身体重量")}
+      </Txt>
+      <Verdict x={290} y={22} ok title={L("The free hand helps", "空着的手参与任务")} />
+      <Scene x={290} y={40} w={W} h={H} props={[{ k: "food", x: 0.42, y: 0.48, s: 1.5 }, { k: "cup", x: 0.84, y: 0.2 }]}>
+        <ArmHand x={290 + W * 0.25} y={40 + H * 0.5} s={0.78} left rotate={52} up={[true, true, true, false, false]} armTo={[290 + W * 0.1, 40 + H + 20]} />
+        <PropShape p={{ k: "sponge", x: 0, y: 0, r: 20 }} x={290 + W * 0.52} y={40 + H * 0.42} u={W / 240} />
+        <ArmHand x={290 + W * 0.58} y={40 + H * 0.46} s={0.78} rotate={-16} up={[true, true, true, true, false]} armTo={[290 + W * 0.72, 40 + H + 20]} />
+      </Scene>
+      <Txt x={290 + W / 2} y={208} size={12} color="#bbf7d0">
+        {L("One hand holds the plate, the other scrubs", "一只手拿盘子，另一只手刷洗")}
+      </Txt>
+      <Txt x={280} y={242} size={12.5} color={C.accentSoft} weight={600}>
+        {L("Weight on your feet, never on the table", "重心在脚上，永远不要压在桌上")}
+      </Txt>
+    </Svg>
+  );
+}
+
+function QualityDark({ L }: Ctx) {
+  const W = 250;
+  const H = 140;
+  const props: Prop[] = [
+    { k: "food", x: 0.36, y: 0.46, s: 1.3 },
+    { k: "food", x: 0.62, y: 0.36, s: 1.1 },
+    { k: "cup", x: 0.84, y: 0.62 },
+    { k: "crumbs", x: 0.2, y: 0.24 },
+  ];
+  const hands = (x0: number) => (
+    <g>
+      <ArmHand x={x0 + W * 0.24} y={40 + H * 0.56} s={0.72} left rotate={30} armTo={[x0 + W * 0.12, 40 + H + 20]} />
+      <ArmHand x={x0 + W * 0.66} y={40 + H * 0.58} s={0.72} rotate={-20} armTo={[x0 + W * 0.78, 40 + H + 20]} />
+    </g>
+  );
+  return (
+    <Svg h={250} label={L("A dark room vs. the lights on", "昏暗房间与开灯后的对比")}>
+      <Verdict x={20} y={22} ok={false} title={L("Room too dark", "房间太暗")} />
+      <Scene x={20} y={40} w={W} h={H} props={props} light="dark">
+        {hands(20)}
+      </Scene>
+      <Bulb x={244} y={64} s={0.8} on={false} />
+      <Txt x={20 + W / 2} y={198} size={12} color="#fecaca">
+        {L("Hands, dirt and edges fade into noise", "手、污渍和边缘都淹没在噪点里")}
+      </Txt>
+      <Verdict x={290} y={22} ok title={L("Lights on", "开灯")} />
+      <Scene x={290} y={40} w={W} h={H} props={props}>
+        {hands(290)}
+      </Scene>
+      <Bulb x={514} y={64} s={0.8} />
+      <Txt x={290 + W / 2} y={198} size={12} color="#bbf7d0">
+        {L("Every crumb and fingertip is clear", "每一粒碎屑、每根手指都清清楚楚")}
+      </Txt>
+      <Txt x={280} y={232} size={12.5} color={C.accentSoft} weight={600}>
+        {L("Calibration balances the light you have. Only the room can add more.", "校准只能平衡现有的光线，只有房间能增加光线。")}
+      </Txt>
+    </Svg>
+  );
+}
+
+function QualityMess({ L }: Ctx) {
+  const W = 180;
+  const H = 100;
+  const rows = [
+    {
+      y: 52,
+      ok: false,
+      t: L("Already clean", "本来就干净"),
+      sub: L("nothing changes", "没有任何变化"),
+      start: [{ k: "cloth", x: 0.3, y: 0.55, r: 8 }] as Prop[],
+      end: [{ k: "cloth", x: 0.3, y: 0.55, r: 8 }] as Prop[],
+    },
+    {
+      y: 178,
+      ok: true,
+      t: L("Mess → clean", "脏乱 → 干净"),
+      sub: L("a start and a success", "有开始，也有成功"),
+      start: [
+        { k: "food", x: 0.3, y: 0.4 },
+        { k: "food", x: 0.55, y: 0.62, r: 30 },
+        { k: "cup", x: 0.78, y: 0.3 },
+        { k: "cup", x: 0.16, y: 0.72 },
+        { k: "crumbs", x: 0.6, y: 0.24 },
+        { k: "crumbs", x: 0.38, y: 0.74, r: 90 },
+        { k: "spill", x: 0.8, y: 0.62 },
+      ] as Prop[],
+      end: [
+        { k: "stack", x: 0.3, y: 0.45 },
+        { k: "cup", x: 0.62, y: 0.4 },
+        { k: "cup", x: 0.74, y: 0.4 },
+        { k: "cloth", x: 0.78, y: 0.7, r: 4 },
+      ] as Prop[],
+    },
+  ];
+  return (
+    <Svg h={300} label={L("A clean-up take needs a visible mess", "清洁类录制需要明显的脏乱")}>
+      <Txt x={130 + W / 2} y={30} size={12} color={C.cyan} weight={700}>
+        {L("START", "开始")}
+      </Txt>
+      <Txt x={345 + W / 2} y={30} size={12} color={C.ok} weight={700}>
+        {L("END", "结束")}
+      </Txt>
+      {rows.map((r, i) => (
+        <g key={i}>
+          <Check x={34} y={r.y + 30} ok={r.ok} r={12} />
+          <Txt x={64} y={r.y + 62} size={12.5} weight={700} color={r.ok ? "#bbf7d0" : "#fecaca"}>
+            {r.t}
+          </Txt>
+          <Txt x={64} y={r.y + 80} size={11} color={C.muted}>
+            {r.sub}
+          </Txt>
+          <Scene x={130} y={r.y} w={W} h={H} props={r.start} frame={r.ok ? `${C.ok}88` : C.border} />
+          <Arrow x1={316} y1={r.y + H / 2} x2={338} y2={r.y + H / 2} color={r.ok ? C.ok : C.muted} />
+          <Scene x={345} y={r.y} w={W} h={H} props={r.end} frame={r.ok ? `${C.ok}88` : C.border} />
+        </g>
+      ))}
+    </Svg>
+  );
+}
+
+/** Someone's lower legs seen from above, trousers and shoes, pointing along +y. */
+function Legs({ x, y, s = 1, r = 0 }: { x: number; y: number; s?: number; r?: number }) {
+  return (
+    <g transform={`translate(${x} ${y}) rotate(${r}) scale(${s})`}>
+      {[-12, 12].map((dx) => (
+        <g key={dx}>
+          <rect x={dx - 9} y={-46} width={18} height={60} rx={8} fill="#3b5b8f" stroke="#1e3a66" strokeWidth={1.2} />
+          <ellipse cx={dx} cy={20} rx={9} ry={13} fill="#e4e4e7" stroke="#52525b" strokeWidth={1.2} />
+        </g>
+      ))}
+    </g>
+  );
+}
+
+function QualityPeople({ L }: Ctx) {
+  const W = 250;
+  const H = 140;
+  const props: Prop[] = [
+    { k: "food", x: 0.36, y: 0.4, s: 1.2 },
+    { k: "cloth", x: 0.56, y: 0.48, r: 10, c: "#14b8a6" },
+  ];
+  return (
+    <Svg h={262} label={L("Other people in the picture", "画面中的其他人")}>
+      <Verdict x={20} y={22} ok title={L("Legs pass for a moment", "腿一闪而过")} />
+      <Scene x={20} y={40} w={W} h={H} props={props}>
+        <ArmHand x={20 + W * 0.34} y={40 + H * 0.56} s={0.7} rotate={-8} armTo={[20 + W * 0.44, 40 + H + 20]} />
+        <Legs x={20 + W + 4} y={40 + H * 0.78} s={0.9} r={-100} />
+      </Scene>
+      <Pill x={20 + W / 2} y={200} w={200} text={L("1 second at the edge: tolerated", "边缘 1 秒：可以容忍")} color={C.warn} />
+      <Verdict x={290} y={22} ok={false} title={L("Someone sits at your table", "有人坐在你的桌旁")} />
+      <Scene x={290} y={40} w={W} h={H} props={props}>
+        <ArmHand x={290 + W * 0.34} y={40 + H * 0.56} s={0.7} rotate={-8} armTo={[290 + W * 0.3, 40 + H + 20]} />
+        <Legs x={290 + W * 0.8} y={40 + H * 0.56} s={0.95} r={90} />
+        <ellipse cx={290 + W * 0.82} cy={40 + H * 0.56} rx={44} ry={36} fill="none" stroke={C.err} strokeWidth={3} />
+      </Scene>
+      <Pill x={290 + W / 2} y={200} w={200} text={L("in view for minutes: not okay", "入镜好几分钟：不行")} color={C.err} />
+      <Txt x={280} y={240} size={12.5} color={C.accentSoft} weight={600}>
+        {L("Aim for nobody in view, and never a face", "目标是画面里没有其他人，绝不能出现人脸")}
+      </Txt>
+    </Svg>
+  );
+}
+
+const PREV_PROPS: Prop[] = [
+  { k: "food", x: 0.3, y: 0.45, s: 1.2 },
+  { k: "bowl", x: 0.52, y: 0.3 },
+  { k: "cup", x: 0.7, y: 0.55 },
+  { k: "cloth", x: 0.16, y: 0.7, r: -6 },
+];
+
+function VarietyPrev({ L }: Ctx) {
+  return (
+    <Svg h={300} label={L("The previous episode's first frame on the station", "工作站上的上一条录制首帧")}>
+      <Scene x={14} y={14} w={532} h={272} props={PREV_PROPS} />
+      <rect x={140} y={24} width={180} height={50} rx={10} fill="#0c0e13" fillOpacity={0.86} />
+      <Txt x={230} y={42} size={14} weight={700}>
+        {L("Washing Dishes", "洗碗")}
+      </Txt>
+      <Txt x={230} y={62} size={11} color={C.muted}>
+        {L("Trial 13", "第 13 次")}
+      </Txt>
+      <rect x={340} y={24} width={196} height={136} rx={10} fill="#0c0e13" fillOpacity={0.96} stroke={C.border} />
+      <circle cx={353} cy={40} r={3.5} fill="#22d3ee" />
+      <Txt x={362} y={41} anchor="start" size={8.6} color="#cbd5e8" weight={700}>
+        {L("PREVIOUS EPISODE · INITIAL FRAME", "上一条录制 · 首帧")}
+      </Txt>
+      <Scene x={348} y={52} w={180} h={100} props={PREV_PROPS} />
+      <Arrow x1={438} y1={208} x2={438} y2={168} color={C.warn} />
+      <rect x={340} y={212} width={196} height={60} rx={10} fill="#0c0e13" fillOpacity={0.9} stroke={`${C.warn}aa`} />
+      <Txt x={438} y={233} size={12} color={C.warn} weight={700}>
+        {L("Same as what you see now?", "和现在的画面一样？")}
+      </Txt>
+      <Txt x={438} y={253} size={12} color="#fde68a">
+        {L("Change something first", "先改变点什么")}
+      </Txt>
+      <rect x={24} y={240} width={250} height={34} rx={17} fill="#0c0e13" fillOpacity={0.86} />
+      <Txt x={149} y={258} size={12} color={C.muted}>
+        {L("Between takes: top right in the glasses", "两段之间：眼镜画面右上角")}
+      </Txt>
+    </Svg>
+  );
+}
+
+function VarietyCompare({ L }: Ctx) {
+  const W = 180;
+  const H = 100;
+  const varied: Prop[] = [
+    { k: "food", x: 0.66, y: 0.36, s: 1.1 },
+    { k: "food", x: 0.42, y: 0.62, s: 0.9 },
+    { k: "bowl", x: 0.24, y: 0.3, c: "#fecaca" },
+    { k: "cloth", x: 0.86, y: 0.72, r: 20, c: "#f472b6" },
+  ];
+  return (
+    <Svg h={316} label={L("Two takes too similar vs. two takes varied", "两段太相似与两段有变化的对比")}>
+      <Txt x={130 + W / 2} y={24} size={12} color={C.muted} weight={700}>
+        {L("Take 12", "第 12 段")}
+      </Txt>
+      <Txt x={345 + W / 2} y={24} size={12} color={C.muted} weight={700}>
+        {L("Take 13", "第 13 段")}
+      </Txt>
+      <Check x={34} y={70} ok={false} r={12} />
+      <Txt x={64} y={102} size={12.5} weight={700} color="#fecaca">
+        {L("Too similar", "太相似")}
+      </Txt>
+      <Txt x={64} y={120} size={11} color={C.muted}>
+        {L("adds little", "价值很小")}
+      </Txt>
+      <Scene x={130} y={40} w={W} h={H} props={PREV_PROPS} />
+      <Scene x={345} y={40} w={W} h={H} props={PREV_PROPS} frame={`${C.err}88`} />
+      <Txt x={345 + W / 2} y={156} size={11} color="#fecaca">
+        {L("same places, same light, same cloth", "同样的位置、光线和抹布")}
+      </Txt>
+      <Check x={34} y={210} ok r={12} />
+      <Txt x={64} y={242} size={12.5} weight={700} color="#bbf7d0">
+        {L("Varied", "有变化")}
+      </Txt>
+      <Txt x={64} y={260} size={11} color={C.muted}>
+        {L("each take adds", "每段都有价值")}
+      </Txt>
+      <Scene x={130} y={180} w={W} h={H} props={PREV_PROPS} />
+      <Scene x={345} y={180} w={W} h={H} props={varied} surface="#4b6a8a" texture="check" light="warm" frame={`${C.ok}88`} />
+      <Txt x={345 + W / 2} y={296} size={11} color="#bbf7d0">
+        {L("items moved · new cloth · lamp light", "物品换了位置 · 换了桌布 · 台灯光")}
+      </Txt>
+    </Svg>
+  );
+}
+
+function VarietyAxes({ L }: Ctx) {
+  const cards = [
+    { t: L("How you do it", "做法"), s: L("order · hand · pace · grip", "顺序 · 主导手 · 速度 · 握法") },
+    { t: L("Where things are", "物品位置"), s: L("move · add · swap", "挪动 · 增加 · 更换") },
+    { t: L("The light", "光线"), s: L("lamp · ceiling · daylight", "台灯 · 顶灯 · 日光") },
+    { t: L("The surface", "台面"), s: L("table · cloth · board", "桌子 · 桌布 · 案板") },
+  ];
+  const cw = 122;
+  const icon = (i: number, cx: number) => {
+    const cy = 82;
+    if (i === 0)
+      return (
+        <g>
+          <Txt x={cx} y={cy - 22} size={15} weight={700} mono color={C.muted}>
+            1 2 3
+          </Txt>
+          <Arrow x1={cx} y1={cy - 10} x2={cx} y2={cy + 8} color={C.accentSoft} />
+          <Txt x={cx} y={cy + 22} size={15} weight={700} mono color={C.accentSoft}>
+            2 1 3
+          </Txt>
+        </g>
+      );
+    if (i === 1)
+      return (
+        <g>
+          <circle cx={cx - 26} cy={cy - 8} r={11} fill="none" stroke={C.dim} strokeWidth={1.5} strokeDasharray="3 3" />
+          <Arrow x1={cx - 14} y1={cy - 2} x2={cx + 8} y2={cy + 10} color={C.accentSoft} />
+          <PropShape p={{ k: "plate", x: 0, y: 0 }} x={cx + 22} y={cy + 14} u={0.8} />
+          <PropShape p={{ k: "cup", x: 0, y: 0 }} x={cx - 18} y={cy + 22} u={0.9} />
+          <PropShape p={{ k: "box", x: 0, y: 0, r: -15 }} x={cx + 22} y={cy - 22} u={0.7} />
+        </g>
+      );
+    if (i === 2)
+      return (
+        <g>
+          <Bulb x={cx - 20} y={cy} s={1.1} />
+          <circle cx={cx + 24} cy={cy} r={10} fill="#fb923c" />
+          {[0, 60, 120, 180, 240, 300].map((a) => (
+            <line key={a} x1={cx + 24} y1={cy - 14} x2={cx + 24} y2={cy - 19} stroke="#fb923c" strokeWidth={2} strokeLinecap="round" transform={`rotate(${a} ${cx + 24} ${cy})`} />
+          ))}
+        </g>
+      );
+    return (
+      <g>
+        <Scene x={cx - 50} y={cy - 30} w={30} h={60} texture="grain" />
+        <Scene x={cx - 15} y={cy - 30} w={30} h={60} surface="#4b6a8a" texture="check" />
+        <Scene x={cx + 20} y={cy - 30} w={30} h={60} surface="#a3a3a3" texture="stripe" />
+      </g>
+    );
+  };
+  return (
+    <Svg h={230} label={L("Four ways to vary a take", "让录制有变化的四种方式")}>
+      {cards.map((c, i) => {
+        const x = 20 + i * (cw + 10);
+        const cx = x + cw / 2;
+        return (
+          <g key={i}>
+            <Box x={x} y={20} w={cw} h={172} />
+            {icon(i, cx)}
+            <Txt x={cx} y={148} size={13} weight={700}>
+              {c.t}
+            </Txt>
+            <Txt x={cx} y={170} size={10} color={C.muted}>
+              {c.s}
+            </Txt>
+          </g>
+        );
+      })}
+      <Txt x={280} y={214} size={12.5} color={C.accentSoft} weight={600}>
+        {L("Change at least one before every take", "每段开始前至少改变一样")}
+      </Txt>
     </Svg>
   );
 }

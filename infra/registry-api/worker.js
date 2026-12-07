@@ -1194,12 +1194,14 @@ async function readAckDocs(env, stations) {
 // `version` is the lesson's content version as the bundle computed it: a pass
 // on an older version shows as "review again", never as done.
 //
-// Required: "basics" for every active person in Staff, and "project:<id>" for
-// each active project the person has a personal assignment to or whose sites
+// Required: the core courses, "basics" (Recording basics) and "quality" (Data
+// quality), for every active person in Staff, and "project:<id>" for each
+// active project the person has a personal assignment to or whose sites
 // include the person's site.
 
 const TRAINING_KEY_DEFAULT = "_registry/training.json";
-export const TRAINING_COURSE_RE = /^(basics|project:[a-z0-9][a-z0-9-]{0,40})$/;
+export const TRAINING_CORE_COURSES = ["basics", "quality"];
+export const TRAINING_COURSE_RE = /^(basics|quality|project:[a-z0-9][a-z0-9-]{0,40})$/;
 export const TRAINING_LESSON_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const TRAINING_MAX_PEOPLE = 5000;
 const TRAINING_MAX_LESSONS = 400;
@@ -1213,7 +1215,7 @@ export function trainingKey(who) {
 /** The courses a person in Staff must complete. */
 export function requiredCourses(registry, operator) {
   if (!operator || operator.state !== "active") return [];
-  const out = ["basics"];
+  const out = [...TRAINING_CORE_COURSES];
   const mine = (registry.assignments || []).filter(
     (a) => a.state === "active" && a.target?.kind === "operator" && a.target.operatorId === operator.id,
   );
@@ -1257,7 +1259,7 @@ export function trainingProjects(registry, who) {
 export function applyTrainingPass(doc, who, operator, body, nowIso) {
   const courseId = String(body?.courseId || "");
   const lessonId = String(body?.lessonId || "");
-  if (!TRAINING_COURSE_RE.test(courseId)) throw new HttpError(400, "courseId must be basics or project:<id>");
+  if (!TRAINING_COURSE_RE.test(courseId)) throw new HttpError(400, "courseId must be basics, quality or project:<id>");
   if (!TRAINING_LESSON_RE.test(lessonId)) throw new HttpError(400, "lessonId: lower-case letters, digits and dashes");
   const version = String(body?.version ?? "").slice(0, 40);
   if (!version) throw new HttpError(400, "version is required");
@@ -1289,7 +1291,7 @@ export function applyTrainingPass(doc, who, operator, body, nowIso) {
 
 /** A Lead asks for a retake: the person's passes in that course (or all) are cleared. */
 export function applyTrainingReset(doc, key, courseId, actor, nowIso) {
-  if (courseId != null && !TRAINING_COURSE_RE.test(String(courseId))) throw new HttpError(400, "courseId must be basics or project:<id>");
+  if (courseId != null && !TRAINING_COURSE_RE.test(String(courseId))) throw new HttpError(400, "courseId must be basics, quality or project:<id>");
   const person = doc.people?.[key];
   if (!person) throw new HttpError(404, "nothing recorded for that person");
   const lessons = Object.fromEntries(

@@ -1,6 +1,7 @@
 import type { Passes } from "../trainingApi";
 import { BASICS } from "./basics";
 import { projectCourse } from "./projects";
+import { QUALITY } from "./quality";
 import type { Course, Lang, Lesson, TrainingProject } from "./types";
 
 /** Done: passed at this version. Review: passed at an older version. */
@@ -47,18 +48,18 @@ export function courseProgress(course: Course, passes: Passes | undefined): Cour
   return { done, review, total, state, next, lastAt };
 }
 
-/** Basics, then one course per project. */
+/** Recording basics and Data quality, then one course per project. */
 export function allCourses(projects: TrainingProject[]): Course[] {
-  return [BASICS, ...projects.map(projectCourse)];
+  return [BASICS, QUALITY, ...projects.map(projectCourse)];
 }
 
 export function courseById(courses: Course[], id: string): Course | undefined {
   return courses.find((c) => c.id === id);
 }
 
-/** URL path segment of a course: "basics" or "project/<id>". */
+/** A course's page: /training/<core id> (basics, quality) or /training/project/<id>. */
 export function coursePath(course: Course): string {
-  return course.kind === "basics" ? "/training/basics" : `/training/project/${course.projectId}`;
+  return course.kind === "core" ? `/training/${course.id}` : `/training/project/${course.projectId}`;
 }
 
 export function lessonPath(course: Course, lesson: Lesson): string {

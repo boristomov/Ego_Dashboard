@@ -21,7 +21,7 @@ export type MyTraining = {
     lessons: Passes;
     resets: TrainingReset[];
   };
-  /** Course ids ("basics", "project:<id>") this person must complete. */
+  /** Course ids ("basics", "quality", "project:<id>") this person must complete. */
   required: string[];
   projects: TrainingProject[];
 };

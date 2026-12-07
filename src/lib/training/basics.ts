@@ -867,7 +867,7 @@ const goodTakes: Lesson = {
 
 export const BASICS: Course = {
   id: "basics",
-  kind: "basics",
+  kind: "core",
   title: t("Recording basics", "录制基础"),
   summary: t(
     "For everyone who records: the station, logging in, calibration, recording, stopping safely, feedback and uploads.",

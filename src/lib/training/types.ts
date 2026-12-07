@@ -48,7 +48,14 @@ export type VisualId =
   | "rule-brightness"
   | "rule-frames"
   | "rule-breaks"
-  | "rule-card";
+  | "rule-card"
+  | "quality-lean"
+  | "quality-dark"
+  | "quality-mess"
+  | "quality-people"
+  | "variety-prev"
+  | "variety-compare"
+  | "variety-axes";
 
 export type Visual = { id: VisualId; params?: Record<string, string | number | boolean | null> };
 
@@ -92,9 +99,10 @@ export type Lesson = {
 };
 
 export type Course = {
-  /** "basics" or "project:<id>": the id the Worker stores passes under. */
+  /** "basics", "quality" or "project:<id>": the id the Worker stores passes under. */
   id: string;
-  kind: "basics" | "project";
+  /** Core courses (basics, quality) are for everyone who records; project ones come from the registry. */
+  kind: "core" | "project";
   title: T;
   summary: T;
   lessons: Lesson[];
