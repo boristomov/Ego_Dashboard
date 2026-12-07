@@ -83,7 +83,15 @@ export type StaffAccessPerson = {
 
 export type StaffAccess = {
   people: Record<string, StaffAccessPerson>;
-  email: { configured: boolean; from: string };
+  email: {
+    configured: boolean;
+    /** "microsoft-graph": sent as one Microsoft 365 mailbox. */
+    provider?: string;
+    from: string;
+    /** The app's client secret expiry (YYYY-MM-DD), when set on the Worker. */
+    secretExpires?: string | null;
+    secretExpiresInDays?: number | null;
+  };
 };
 
 export function fetchStaffAccess(): Promise<StaffAccess> {

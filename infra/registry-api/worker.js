@@ -1409,13 +1409,16 @@ async function casTraining(env, mutate) {
 // whoever made them and into the email, never into a log. _registry/welcome.json
 // records who emailed whom, when, and whether it went.
 //
-// Email goes through Amazon SES (v2 SendEmail), signed with SigV4 like the S3
-// calls, with its own IAM key that can only send from MAIL_FROM.
+// Email goes through Microsoft Graph as one Microsoft 365 mailbox (MAIL_FROM),
+// with an app-only token (client credentials). The app is scoped in Exchange
+// Online (RBAC for Applications) to that one mailbox, so its secret can send
+// as nobody else in the company; README "Staff onboarding" has the admin steps.
 
 const WELCOME_KEY_DEFAULT = "_registry/welcome.json";
-export const MAIL_FROM_DEFAULT = "egodash (AIThoth) <egodash@aithoth.com>";
+export const MAIL_FROM_DEFAULT = "info@aithoth.com";
 const DASHBOARD_URL_DEFAULT = "https://egodash.aithoth.com/";
 const WELCOME_MAX_LOG = 5000;
+const GRAPH_TOKEN_MARGIN_MS = 5 * 60 * 1000;
 export const EMAIL_RE = /^[^\s@<>",;:()]+@[^\s@<>",;:()]+\.[^\s@<>",;:()]+$/;
 // Where a site's people read the setup link's expiry.
 const SITE_TIME = {
@@ -1427,56 +1430,19 @@ const SITE_TIME = {
 };
 
 /**
- * SigV4 for a regional AWS JSON API (SES here): same scheme as signS3Request,
- * but the service is a parameter and there is no x-amz-content-sha256 header,
- * as botocore's SigV4Auth does it. selftest.mjs pins its output against
- * botocore.
+ * What the welcome email needs from the environment: `configured` says whether
+ * it can send. Never the secret itself. GRAPH_SECRET_EXPIRES (a date, set
+ * when the secret is pasted) is shown to Leads on the Staff tab before it lapses.
  */
-export async function signAwsRequest({
-  method,
-  host,
-  path,
-  service,
-  region,
-  accessKeyId,
-  secretAccessKey,
-  body = "",
-  headers = {},
-  now = new Date(),
-}) {
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
-  const dateStamp = amzDate.slice(0, 8);
-  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const payloadHash = await sha256Hex(body);
-  const all = { host, "x-amz-date": amzDate, ...headers };
-  const lower = Object.fromEntries(Object.entries(all).map(([k, v]) => [k.toLowerCase(), v]));
-  const names = Object.keys(lower).sort();
-  const canonicalHeaders = names.map((n) => `${n}:${String(lower[n]).trim()}\n`).join("");
-  const signedHeaders = names.join(";");
-  const canonicalPath = path.split("/").map(uriEncode).join("/");
-  const canonicalRequest = [method, canonicalPath, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
-  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, await sha256Hex(canonicalRequest)].join("\n");
-  let key = await hmac(encoder.encode("AWS4" + secretAccessKey), dateStamp);
-  for (const part of [region, service, "aws4_request"]) key = await hmac(key, part);
-  const signature = hex(await hmac(key, stringToSign));
+export function mailConfig(env, now = Date.now()) {
+  const from = String(env.MAIL_FROM || MAIL_FROM_DEFAULT).trim();
+  const expires = env.GRAPH_SECRET_EXPIRES && !Number.isNaN(Date.parse(env.GRAPH_SECRET_EXPIRES)) ? new Date(env.GRAPH_SECRET_EXPIRES).toISOString().slice(0, 10) : null;
   return {
-    url: `https://${host}${canonicalPath}`,
-    headers: {
-      ...all,
-      Authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
-    },
-  };
-}
-
-/** What the welcome email needs from the environment; `configured` says whether it can send. */
-export function mailConfig(env) {
-  return {
-    configured: !!(env.SES_ACCESS_KEY_ID && env.SES_SECRET_ACCESS_KEY),
-    from: env.MAIL_FROM || MAIL_FROM_DEFAULT,
-    region: env.SES_REGION || "us-west-2",
-    accessKeyId: env.SES_ACCESS_KEY_ID,
-    secretAccessKey: env.SES_SECRET_ACCESS_KEY,
-    configurationSet: env.SES_CONFIGURATION_SET || null,
+    provider: "microsoft-graph",
+    configured: !!(env.GRAPH_TENANT_ID && env.GRAPH_CLIENT_ID && env.GRAPH_CLIENT_SECRET && EMAIL_RE.test(from)),
+    from,
+    secretExpires: expires,
+    secretExpiresInDays: expires ? Math.floor((Date.parse(expires) - now) / 86400000) : null,
   };
 }
 
@@ -1491,47 +1457,79 @@ export function setupUrl(base, login, code) {
   return `${base}#/setup?login=${encodeURIComponent(login)}&code=${encodeURIComponent(code)}`;
 }
 
+// One token per isolate, reused until 5 minutes before it expires (they last ~1 h).
+let graphToken = null;
+export function resetGraphToken() {
+  graphToken = null;
+}
+
+async function graphAccessToken(env) {
+  const key = `${env.GRAPH_TENANT_ID}|${env.GRAPH_CLIENT_ID}|${env.GRAPH_CLIENT_SECRET}`;
+  if (graphToken && graphToken.key === key && graphToken.exp > Date.now()) return graphToken.value;
+  const res = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(env.GRAPH_TENANT_ID)}/oauth2/v2.0/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.GRAPH_CLIENT_ID,
+      client_secret: env.GRAPH_CLIENT_SECRET,
+      scope: "https://graph.microsoft.com/.default",
+      grant_type: "client_credentials",
+    }).toString(),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.access_token) {
+    // AADSTS7000222 = the secret expired; AADSTS7000215 = a wrong secret.
+    const why = String(body.error_description || body.error || `HTTP ${res.status}`).split(/\r?\n/)[0].slice(0, 240);
+    throw new HttpError(502, `Microsoft sign-in for email failed (${res.status}): ${why}`);
+  }
+  graphToken = { key, value: body.access_token, exp: Date.now() + Number(body.expires_in || 3600) * 1000 - GRAPH_TOKEN_MARGIN_MS };
+  return graphToken.value;
+}
+
+/** The Graph sendMail body. Pure, for the tests. */
+export function graphMessage(msg) {
+  return {
+    message: {
+      subject: msg.subject,
+      body: { contentType: "HTML", content: msg.html },
+      toRecipients: [{ emailAddress: { address: msg.to } }],
+      ...(msg.replyTo ? { replyTo: [{ emailAddress: { address: msg.replyTo } }] } : {}),
+    },
+    saveToSentItems: true,
+  };
+}
+
 async function sendEmail(env, msg) {
   const m = mailConfig(env);
   if (!m.configured) {
-    throw new HttpError(503, "email is not set up yet (ego-registry needs SES_ACCESS_KEY_ID and SES_SECRET_ACCESS_KEY)");
+    throw new HttpError(503, "email is not set up yet (ego-registry needs GRAPH_TENANT_ID, GRAPH_CLIENT_ID and GRAPH_CLIENT_SECRET)");
   }
-  const body = JSON.stringify({
-    FromEmailAddress: m.from,
-    Destination: { ToAddresses: [msg.to] },
-    ...(msg.replyTo ? { ReplyToAddresses: [msg.replyTo] } : {}),
-    Content: {
-      Simple: {
-        Subject: { Data: msg.subject, Charset: "UTF-8" },
-        Body: { Text: { Data: msg.text, Charset: "UTF-8" }, Html: { Data: msg.html, Charset: "UTF-8" } },
-      },
-    },
-    ...(m.configurationSet ? { ConfigurationSetName: m.configurationSet } : {}),
-  });
-  const { url, headers } = await signAwsRequest({
-    method: "POST",
-    host: `email.${m.region}.amazonaws.com`,
-    path: "/v2/email/outbound-emails",
-    service: "ses",
-    region: m.region,
-    accessKeyId: m.accessKeyId,
-    secretAccessKey: m.secretAccessKey,
-    body,
-    headers: { "content-type": "application/json" },
-  });
-  const res = await fetch(url, { method: "POST", headers, body });
-  const text = await res.text();
-  let parsed = null;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    /* an HTML or empty error page */
+  const send = async () =>
+    fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(m.from).replace("%40", "@")}/sendMail`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${await graphAccessToken(env)}`, "content-type": "application/json" },
+      body: JSON.stringify(graphMessage(msg)),
+    });
+  let res = await send();
+  if (res.status === 401) {
+    // A token revoked or cut short: one retry with a fresh one.
+    await res.arrayBuffer().catch(() => null);
+    resetGraphToken();
+    res = await send();
   }
-  if (!res.ok) {
-    const why = parsed?.message || parsed?.Message || text.slice(0, 200) || `HTTP ${res.status}`;
-    throw new HttpError(502, `SES did not send it (${res.status}): ${why}`);
+  if (res.status === 202 || res.ok) {
+    await res.arrayBuffer().catch(() => null);
+    return { messageId: res.headers.get("request-id") || null };
   }
-  return { messageId: parsed?.MessageId || null };
+  const err = await res.json().catch(() => ({}));
+  const why = String(err?.error?.message || err?.error?.code || `HTTP ${res.status}`).slice(0, 240);
+  const hint =
+    res.status === 403
+      ? ` (the app is not allowed to send as ${m.from}: check its Exchange scope)`
+      : res.status === 404
+        ? ` (no mailbox ${m.from})`
+        : "";
+  throw new HttpError(502, `Microsoft Graph did not send it (${res.status}): ${why}${hint}`);
 }
 
 /** The setup link's expiry in the person's own time zone, in both languages. */
@@ -2282,7 +2280,7 @@ export default {
               feedback: cfg.bucket ? `s3://${cfg.bucket}/${env.FEEDBACK_KEY || FEEDBACK_KEY_DEFAULT}` : null,
               training: cfg.bucket ? `s3://${cfg.bucket}/${env.TRAINING_KEY || TRAINING_KEY_DEFAULT}` : null,
               welcomeLog: cfg.bucket ? `s3://${cfg.bucket}/${env.WELCOME_KEY || WELCOME_KEY_DEFAULT}` : null,
-              email: { configured: mailConfig(env).configured, from: mailConfig(env).from, region: mailConfig(env).region, dashboard: dashboardBase(env) },
+              email: { ...mailConfig(env), dashboard: dashboardBase(env) },
             signable: !!(cfg.accessKeyId && cfg.secretAccessKey && cfg.region),
             auth: {
               cloudflareAccess: !!(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD),
@@ -2554,7 +2552,7 @@ export default {
           };
         }
         const mail = mailConfig(env);
-        return json({ people, email: { configured: mail.configured, from: mail.from } }, 200, cors);
+        return json({ people, email: mail }, 200, cors);
       }
       const wm = path === "/staff/onboard" ? null : /^\/staff\/([^/]+)\/welcome$/.exec(path);
       if ((path === "/staff/onboard" || wm) && request.method === "POST") {

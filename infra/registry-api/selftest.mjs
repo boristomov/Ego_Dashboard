@@ -47,7 +47,6 @@ import worker, {
   applyTrainingPass,
   applyTrainingReset,
   trainingTeam,
-  signAwsRequest,
   welcomeEmail,
   formatExpiry,
   applyStaffAccount,
@@ -56,6 +55,8 @@ import worker, {
   welcomeSummary,
   dashboardBase,
   mailConfig,
+  graphMessage,
+  resetGraphToken,
   MAIL_FROM_DEFAULT,
 } from "./worker.js";
 
@@ -1044,31 +1045,6 @@ await checkAsync("training: a missing document (403 without ListBucket) is creat
 // Staff onboarding and welcome emails
 // ---------------------------------------------------------------------------
 
-// Pinned against botocore's SigV4Auth("ses", "us-west-2") with the clock fixed
-// at 2026-12-06T10:30:00Z (the same method as the S3 vectors above).
-await checkAsync("welcome: SES request signing matches botocore", async () => {
-  const body =
-    '{"FromEmailAddress":"egodash (AIThoth) <egodash@aithoth.com>","Destination":{"ToAddresses":["ana@example.com"]},"Content":{"Simple":{"Subject":{"Data":"Welcome 欢迎","Charset":"UTF-8"},"Body":{"Text":{"Data":"MY-002 · 中文","Charset":"UTF-8"}}}}}';
-  const { url, headers } = await signAwsRequest({
-    method: "POST",
-    host: "email.us-west-2.amazonaws.com",
-    path: "/v2/email/outbound-emails",
-    service: "ses",
-    region: "us-west-2",
-    accessKeyId: "AKIDEXAMPLE",
-    secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
-    body,
-    headers: { "content-type": "application/json" },
-    now: new Date("2026-12-06T10:30:00Z"),
-  });
-  eq(url, "https://email.us-west-2.amazonaws.com/v2/email/outbound-emails", "url");
-  eq(
-    headers.Authorization,
-    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261206/us-west-2/ses/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=3c2a6fbf1d557dae6a42bb3d68146dee05894cee612a91f52a184b75de4900fb",
-    "Authorization",
-  );
-});
-
 check("welcome: the email has the staff ID, code, link, egodash and Training, in English and Chinese", () => {
   const setup = { url: "https://egodash.aithoth.com/#/setup?login=MY-002&code=abc123", exp: "2026-12-09T10:30:00.000Z", login: "MY-002" };
   const m = welcomeEmail({ name: "Ana <b>", staffId: "MY-002", pin: "4821", setup, site: "Malaysia", dashboardUrl: "https://egodash.aithoth.com/", replyTo: "lead@aithoth.com" });
@@ -1096,7 +1072,14 @@ check("welcome: dashboard link comes from the environment, never the request", (
   eq(dashboardBase({ ALLOWED_ORIGIN: "https://egodash.aithoth.com" }), "https://egodash.aithoth.com/", "from ALLOWED_ORIGIN");
   eq(dashboardBase({ ALLOWED_ORIGIN: "*" }), "https://egodash.aithoth.com/", "a wildcard origin is not a link");
   eq(dashboardBase({ DASHBOARD_URL: "https://staging.example/x", ALLOWED_ORIGIN: "https://a" }), "https://staging.example/x/", "DASHBOARD_URL wins");
-  eq([mailConfig({}).configured, mailConfig({}).from, mailConfig({ SES_ACCESS_KEY_ID: "a", SES_SECRET_ACCESS_KEY: "b" }).configured], [false, MAIL_FROM_DEFAULT, true], "mail config");
+  const g = { GRAPH_TENANT_ID: "t", GRAPH_CLIENT_ID: "c", GRAPH_CLIENT_SECRET: "s" };
+  eq([mailConfig({}).configured, mailConfig({}).from, mailConfig({}).provider, mailConfig(g).configured], [false, "info@aithoth.com", "microsoft-graph", true], "mail config");
+  eq(mailConfig({ ...g, MAIL_FROM: "not an address" }).configured, false, "a From that is not an address is not configured");
+  const exp = mailConfig({ ...g, GRAPH_SECRET_EXPIRES: "2028-12-06" }, Date.parse("2028-11-06T00:00:00Z"));
+  eq([exp.secretExpires, exp.secretExpiresInDays], ["2028-12-06", 30], "secret expiry shown in days");
+  if (JSON.stringify(mailConfig(g)).includes('"s"')) throw new Error("mail config carries the secret");
+  const gm = graphMessage({ to: "n@x.y", replyTo: "l@x.y", subject: "S", html: "<p>h</p>", text: "t" });
+  eq([gm.message.toRecipients[0].emailAddress.address, gm.message.replyTo[0].emailAddress.address, gm.message.body.contentType, gm.saveToSentItems], ["n@x.y", "l@x.y", "HTML", true], "Graph message");
 });
 
 const ONB_OP = { id: "op-n", name: "Nia", code: "MY-002", site: "Malaysia", state: "active" };
@@ -1140,18 +1123,35 @@ check("welcome: the log keeps who and when, counts sends, and is bounded", () =>
 await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", async () => {
   const store = new Map();
   let n = 0;
-  let sesMode = "ok";
+  let sesMode = "ok"; // what the fake Microsoft does: ok | unverified (403) | badsecret | expire-once
   const sesCalls = [];
+  let tokenCalls = 0;
+  let issued = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (u, init = {}) => {
     const url = new URL(String(u));
     const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
-    if (url.host === "email.us-west-2.amazonaws.com") {
-      sesCalls.push({ path: url.pathname, auth: h.authorization, body: JSON.parse(init.body) });
-      if (sesMode === "unverified") {
-        return new Response(JSON.stringify({ message: "Email address is not verified. The following identities failed the check in region US-WEST-2: n@example.com" }), { status: 400 });
+    if (url.host === "login.microsoftonline.com") {
+      tokenCalls++;
+      const form = new URLSearchParams(init.body);
+      if (sesMode === "badsecret" || form.get("client_secret") !== "GRAPHSECRET") {
+        return new Response(JSON.stringify({ error: "invalid_client", error_description: "AADSTS7000215: Invalid client secret provided.\r\nTrace ID: x" }), { status: 401 });
       }
-      return new Response(JSON.stringify({ MessageId: `m-${sesCalls.length}` }), { status: 200 });
+      if (url.pathname !== "/tenant-1/oauth2/v2.0/token" || form.get("scope") !== "https://graph.microsoft.com/.default" || form.get("grant_type") !== "client_credentials") {
+        return new Response("{}", { status: 400 });
+      }
+      return new Response(JSON.stringify({ access_token: `tok-${++issued}`, expires_in: 3599 }), { status: 200 });
+    }
+    if (url.host === "graph.microsoft.com") {
+      const body = JSON.parse(init.body);
+      sesCalls.push({ path: url.pathname, auth: h.authorization, body });
+      if (sesMode === "expire-once" && h.authorization === "Bearer tok-1") {
+        return new Response(JSON.stringify({ error: { code: "InvalidAuthenticationToken", message: "Access token has expired." } }), { status: 401 });
+      }
+      if (sesMode === "unverified") {
+        return new Response(JSON.stringify({ error: { code: "ErrorAccessDenied", message: "Access is denied. Check credentials and try again." } }), { status: 403 });
+      }
+      return new Response(null, { status: 202, headers: { "request-id": `rq-${sesCalls.length}` } });
     }
     const key = decodeURIComponent(url.pathname.slice(1));
     const have = store.get(key);
@@ -1169,7 +1169,8 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
   try {
     const secret = "onb-secret";
     const base = { SESSION_SECRET: secret, REGISTRY_BUCKET: "b", AWS_REGION: "us-west-2", AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK", ALLOWED_ORIGIN: "https://egodash.aithoth.com" };
-    const env = { ...base, SES_ACCESS_KEY_ID: "SESAK", SES_SECRET_ACCESS_KEY: "SESSK" };
+    const env = { ...base, GRAPH_TENANT_ID: "tenant-1", GRAPH_CLIENT_ID: "client-1", GRAPH_CLIENT_SECRET: "GRAPHSECRET" };
+    resetGraphToken();
     const b64 = (x) => Buffer.from(x).toString("base64url");
     const mint = async (claims) => {
       const payload = b64(JSON.stringify({ ...claims, exp: Math.floor(Date.now() / 1000) + 600 }));
@@ -1200,10 +1201,13 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     const code = new URL(out.setupLink.url.replace("#/setup", "setup")).searchParams.get("code");
     if (!out.setupLink.url.startsWith("https://egodash.aithoth.com/#/setup?login=MY-002&code=")) throw new Error(`setup url ${out.setupLink.url}`);
     const mail = sesCalls[0];
-    eq([sesCalls.length, mail.path, mail.body.Destination.ToAddresses, mail.body.FromEmailAddress, mail.body.ReplyToAddresses], [1, "/v2/email/outbound-emails", ["n@example.com"], MAIL_FROM_DEFAULT, ["lead1@aithoth.com"]], "sent through SES, replies to the Lead");
-    if (!mail.auth.startsWith("AWS4-HMAC-SHA256 Credential=SESAK/") || !mail.auth.includes("/us-west-2/ses/aws4_request")) throw new Error("not signed with the SES key");
-    const sentText = mail.body.Content.Simple.Body.Text.Data;
-    for (const part of [pin, "MY-002", out.setupLink.url, "#/training"]) if (!sentText.includes(part)) throw new Error(`email lacks ${part}`);
+    eq(
+      [sesCalls.length, mail.path, mail.auth, mail.body.message.toRecipients[0].emailAddress.address, mail.body.message.replyTo[0].emailAddress.address],
+      [1, `/v1.0/users/${MAIL_FROM_DEFAULT}/sendMail`, "Bearer tok-1", "n@example.com", "lead1@aithoth.com"],
+      "sent through Graph as the one mailbox, replies to the Lead",
+    );
+    const sentText = mail.body.message.body.content;
+    for (const part of [pin, "MY-002", out.setupLink.url.replace(/&/g, "&amp;"), "#/training", "你的员工码"]) if (!sentText.includes(part)) throw new Error(`email lacks ${part}`);
     const log = get("_registry/welcome.json");
     const logText = JSON.stringify(log);
     eq([log.sent.length, log.sent[0].kind, log.sent[0].by, log.sent[0].to, log.sent[0].ok], [1, "onboard", "lead1", "n@example.com", true], "logged");
@@ -1230,17 +1234,17 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     eq(get("_registry/registry.json").operators.find((o) => o.id === "op-a").email, "ana@example.com", "address kept on the Staff record");
     eq(get("_registry/welcome.json").sent.at(-1).kind, "access", "logged as access");
 
-    // SES refuses: everything else landed, the failure is reported and logged.
+    // Graph refuses (403, the app not scoped to the mailbox): everything else landed, reported and logged.
     sesMode = "unverified";
     const f = await call("/staff/onboard", { person: { id: "op-f", name: "Fai", code: "MY-004", site: "Malaysia", email: "n@example.com" } });
     const fo = await f.json();
     eq([f.status, fo.person.ok, fo.code.ok, fo.account.ok, fo.email.ok], [201, true, true, true, false], "saved, not emailed");
-    if (!fo.email.error.includes("not verified")) throw new Error(`error ${fo.email.error}`);
+    if (!/403.*not allowed to send as info@aithoth\.com/.test(fo.email.error)) throw new Error(`error ${fo.email.error}`);
     eq(get("_registry/welcome.json").sent.at(-1).ok, false, "the failure is logged");
     if (!fo.message.text.includes(fo.code.pin)) throw new Error("no message to copy");
     sesMode = "ok";
 
-    // No SES key yet: still onboards, says why it did not send.
+    // No Graph app yet: still onboards, says why it did not send.
     const ns = await (await call("/staff/onboard", { person: { id: "op-s", name: "Sam", code: "MY-005", site: "Malaysia", email: "s@example.com" } }, lead, base)).json();
     eq([ns.account.ok, ns.email.ok, /not set up/.test(ns.email.error)], [true, false, true], "email not set up");
 
@@ -1248,7 +1252,21 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     const sesBefore = sesCalls.length;
     const na = await (await call("/staff/onboard", { person: { id: "op-c", name: "Cai", code: "MY-006", site: "Malaysia", email: "c@example.com" }, account: false })).json();
     eq([na.account.skipped, na.email.ok, sesCalls.length - sesBefore], [true, true, 1], "code-only email");
-    if (sesCalls.at(-1).body.Content.Simple.Body.Text.Data.includes("#/setup")) throw new Error("setup link without an account");
+    if (sesCalls.at(-1).body.message.body.content.includes("#/setup")) throw new Error("setup link without an account");
+
+    // One token for every send so far; a 401 gets one retry with a fresh token; a bad secret is reported.
+    eq(tokenCalls, 1, "the token is reused until it nears expiry");
+    resetGraphToken();
+    issued = 0;
+    sesMode = "expire-once";
+    const ex = await (await call("/staff/op-c/welcome", { account: false })).json();
+    eq([ex.email.ok, tokenCalls], [true, 3], "401 → fresh token → sent");
+    sesMode = "badsecret";
+    resetGraphToken();
+    const bad = await (await call("/staff/op-c/welcome", { account: false })).json();
+    eq([bad.email.ok, /Microsoft sign-in for email failed \(401\): AADSTS7000215: Invalid client secret provided\.$/.test(bad.email.error)], [false, true], "token failure reported, first line only");
+    if (JSON.stringify(bad).includes("GRAPHSECRET")) throw new Error("the secret leaked into a response");
+    sesMode = "ok";
 
     // A disabled account: the email is held rather than sent half-complete.
     const accts = get("_registry/accounts.json");
@@ -1259,6 +1277,8 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
 
     // The Staff tab's view.
     const access = await (await worker.fetch(new Request("https://r.example/staff/access", { headers: { authorization: `Bearer ${lead}` } }), env)).json();
+    eq(access.email.provider, "microsoft-graph", "provider named");
+    if (JSON.stringify(access).includes("GRAPHSECRET")) throw new Error("access summary carries the secret");
     eq([access.email.configured, access.people["op-a"].account.id, access.people["op-a"].welcome.kind, access.people["op-n"].emailsSent, access.people["op-c"].account], [true, "my-001", "access", 2, null], "access summary");
     if (JSON.stringify(access).includes(pin)) throw new Error("access summary leaks a code");
   } finally {

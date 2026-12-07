@@ -104,32 +104,64 @@ also carries the message text, so the dashboard can offer it to copy when it
 was not emailed. Emailing needs an address (400 before anything is saved);
 one typed for an existing person is saved on their Staff record.
 
-`_registry/welcome.json` logs who emailed whom and when, and whether SES took
+`_registry/welcome.json` logs who emailed whom and when, and whether Microsoft took
 it (`{sent: [{operatorId, staffId, to, by, at, kind, parts, ok, messageId|error}]}`,
 last 5000). Never the code or the link. Created on first use like
 `training.json`. The account a Lead may touch is still only an operator one
 (`canManage`): a staff member whose account is a Lead's or Dev's gets their
 link from a Dev.
 
-Email goes through **Amazon SES** (v2 `SendEmail`, SigV4 like the S3 calls,
-pinned against botocore in the selftest) with its own key that can only send
-`From: egodash@aithoth.com`. Setup, once, in AWS CloudShell (us-west-2):
-`bash infra/registry-api/ses-setup.sh <test address>` (domain identity with
-DKIM records for GoDaddy, the sandbox test address, the IAM user and a policy
-simulation; `REQUEST_PRODUCTION=1` also asks AWS to lift the sandbox). Then on
-ego-registry:
+Email goes through **Microsoft Graph**, sent as one Microsoft 365 mailbox
+(`MAIL_FROM`, default `info@aithoth.com`; a free shared mailbox such as
+`egodash@aithoth.com` works the same) with an app-only token (client
+credentials), cached until 5 minutes before it expires. It lands in that
+mailbox's Sent Items. The app can send as **that mailbox only**: Exchange
+Online RBAC for Applications scopes it, and it has no tenant-wide Mail.Send.
+
+Admin steps (Microsoft 365 admin, once):
+
+1. Entra admin center › App registrations › New registration: name
+   `egodash mail`, single tenant, no redirect URI. Note the **Application
+   (client) ID** and **Directory (tenant) ID**. Do **not** add Graph Mail.Send
+   under API permissions: an Entra grant is tenant-wide and would bypass the
+   scope below.
+2. Certificates & secrets › New client secret, 24 months. Copy its **Value**
+   straight into Cloudflare (below), and note the expiry date.
+3. Enterprise applications › `egodash mail`: note its **Object ID** (not the
+   app registration's). Then in Exchange Online PowerShell:
+
+   ```powershell
+   Connect-ExchangeOnline
+   New-ServicePrincipal -AppId <client ID> -ObjectId <enterprise app Object ID> -DisplayName "egodash mail"
+   New-ManagementScope -Name "egodash mail - info only" -RecipientRestrictionFilter "PrimarySmtpAddress -eq 'info@aithoth.com'"
+   New-ManagementRoleAssignment -App <client ID> -Role "Application Mail.Send" -CustomResourceScope "egodash mail - info only"
+   Test-ServicePrincipalAuthorization -Identity <client ID> -Resource info@aithoth.com   # InScope: True
+   Test-ServicePrincipalAuthorization -Identity <client ID> -Resource <any other mailbox> # InScope: False
+   ```
+
+   Role assignments can take up to two hours to apply. (An Application Access
+   Policy, `New-ApplicationAccessPolicy -AccessRight RestrictAccess`, also
+   works, but it needs the tenant-wide Entra grant underneath; RBAC for
+   Applications does not.)
+
+Then on ego-registry:
 
 | Name | Kind | Value |
 | --- | --- | --- |
-| `SES_ACCESS_KEY_ID` | secret | from `~/ego-registry-mailer-key.json` in CloudShell |
-| `SES_SECRET_ACCESS_KEY` | secret | same file |
-| `MAIL_FROM` | var | optional, default `egodash (AIThoth) <egodash@aithoth.com>` |
-| `SES_REGION` | var | optional, default `us-west-2` |
+| `GRAPH_TENANT_ID` | secret | Directory (tenant) ID |
+| `GRAPH_CLIENT_ID` | secret | Application (client) ID |
+| `GRAPH_CLIENT_SECRET` | secret | the client secret's Value |
+| `GRAPH_SECRET_EXPIRES` | var | the secret's expiry date, e.g. `2028-12-06`: the Staff tab warns Leads 30 days before |
+| `MAIL_FROM` | var | optional, default `info@aithoth.com` |
 | `DASHBOARD_URL` | var | optional, the link in the email; default `ALLOWED_ORIGIN`, else `https://egodash.aithoth.com/` |
 
-Without the two secrets everything but the email still happens, and `/health`
-says `email.configured: false`. Replies go to the Lead or Dev who sent it when
-their sign-in is an email address.
+Without the three secrets everything but the email still happens, and
+`/health` says `email.configured: false` (it never shows a secret). Errors
+name the cause: `AADSTS7000222` (the secret expired) or `AADSTS7000215` (a
+wrong secret) from sign-in, 403 when the app is not scoped to `MAIL_FROM`.
+Replies go to the Lead or Dev who sent it when their sign-in is an email
+address. Renewing: a new client secret on the app registration, paste it over
+`GRAPH_CLIENT_SECRET`, update `GRAPH_SECRET_EXPIRES`.
 
 ### Recording flags
 
@@ -358,7 +390,7 @@ rather than as a 500 on somebody's first save.
 ## Tests
 
 ```bash
-node infra/registry-api/selftest.mjs      # 70 checks, no deploy, no AWS
+node infra/registry-api/selftest.mjs      # 69 checks, no deploy, no AWS
 ```
 
 Covers the merge and validation rules above, plus the SigV4 signing. Signing

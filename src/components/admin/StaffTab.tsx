@@ -140,6 +140,19 @@ export function StaffTab({ registry, stations, referenceMs, canEdit, onEdit, ref
         )}
       </div>
 
+      {canEdit && access?.email.secretExpires && (access.email.secretExpiresInDays ?? 99) <= 30 && (
+        <div
+          className={`rounded-lg border px-3 py-2 text-sm ${
+            (access.email.secretExpiresInDays ?? 0) < 0 ? "border-err/40 bg-err/10 text-red-200" : "border-warn/40 bg-warn/10 text-amber-200"
+          }`}
+        >
+          {(access.email.secretExpiresInDays ?? 0) < 0
+            ? `Welcome emails stopped: the email app's secret expired on ${access.email.secretExpires}.`
+            : `Welcome emails stop on ${access.email.secretExpires}, when the email app's secret expires.`}{" "}
+          Ask IT for a new client secret for "egodash mail" (Microsoft Entra) and paste it into ego-registry as GRAPH_CLIENT_SECRET, with
+          the new GRAPH_SECRET_EXPIRES.
+        </div>
+      )}
       {codesError && (
         <div className="rounded-lg border border-err/40 bg-err/10 px-3 py-2 text-sm text-red-200">
           Login codes unavailable: {codesError}
