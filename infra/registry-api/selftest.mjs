@@ -56,6 +56,8 @@ import worker, {
   dashboardBase,
   mailConfig,
   graphMessage,
+  tokenRoles,
+  companyWideMailRoles,
   resetGraphToken,
   MAIL_FROM_DEFAULT,
 } from "./worker.js";
@@ -1073,7 +1075,10 @@ check("welcome: dashboard link comes from the environment, never the request", (
   eq(dashboardBase({ ALLOWED_ORIGIN: "*" }), "https://egodash.aithoth.com/", "a wildcard origin is not a link");
   eq(dashboardBase({ DASHBOARD_URL: "https://staging.example/x", ALLOWED_ORIGIN: "https://a" }), "https://staging.example/x/", "DASHBOARD_URL wins");
   const g = { GRAPH_TENANT_ID: "t", GRAPH_CLIENT_ID: "c", GRAPH_CLIENT_SECRET: "s" };
-  eq([mailConfig({}).configured, mailConfig({}).from, mailConfig({}).provider, mailConfig(g).configured], [false, "info@aithoth.com", "microsoft-graph", true], "mail config");
+  eq([mailConfig({}).configured, mailConfig({}).from, mailConfig({}).provider, mailConfig(g).configured], [false, "egodash@aithoth.com", "microsoft-graph", true], "mail config");
+  const jwt = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  eq([tokenRoles(jwt({ roles: ["Mail.Send"] })), tokenRoles(jwt({ aud: "x" })), tokenRoles("opaque")], [["Mail.Send"], [], null], "token roles");
+  eq(companyWideMailRoles(["Mail.Send", "User.Read.All", "full_access_as_app", "Mail.Read.Shared"]), ["Mail.Send", "full_access_as_app", "Mail.Read.Shared"], "company-wide mail grants");
   eq(mailConfig({ ...g, MAIL_FROM: "not an address" }).configured, false, "a From that is not an address is not configured");
   const exp = mailConfig({ ...g, GRAPH_SECRET_EXPIRES: "2028-12-06" }, Date.parse("2028-11-06T00:00:00Z"));
   eq([exp.secretExpires, exp.secretExpiresInDays], ["2028-12-06", 30], "secret expiry shown in days");
@@ -1139,6 +1144,10 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
       }
       if (url.pathname !== "/tenant-1/oauth2/v2.0/token" || form.get("scope") !== "https://graph.microsoft.com/.default" || form.get("grant_type") !== "client_credentials") {
         return new Response("{}", { status: 400 });
+      }
+      if (sesMode === "widegrant") {
+        const claims = Buffer.from(JSON.stringify({ aud: "https://graph.microsoft.com", roles: ["Mail.Send"] })).toString("base64url");
+        return new Response(JSON.stringify({ access_token: `eyJ0eXAiOiJKV1QifQ.${claims}.sig`, expires_in: 3599 }), { status: 200 });
       }
       return new Response(JSON.stringify({ access_token: `tok-${++issued}`, expires_in: 3599 }), { status: 200 });
     }
@@ -1239,7 +1248,7 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     const f = await call("/staff/onboard", { person: { id: "op-f", name: "Fai", code: "MY-004", site: "Malaysia", email: "n@example.com" } });
     const fo = await f.json();
     eq([f.status, fo.person.ok, fo.code.ok, fo.account.ok, fo.email.ok], [201, true, true, true, false], "saved, not emailed");
-    if (!/403.*not allowed to send as info@aithoth\.com/.test(fo.email.error)) throw new Error(`error ${fo.email.error}`);
+    if (!/403.*not allowed to send as egodash@aithoth\.com/.test(fo.email.error)) throw new Error(`error ${fo.email.error}`);
     eq(get("_registry/welcome.json").sent.at(-1).ok, false, "the failure is logged");
     if (!fo.message.text.includes(fo.code.pin)) throw new Error("no message to copy");
     sesMode = "ok";
@@ -1266,7 +1275,14 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
     const bad = await (await call("/staff/op-c/welcome", { account: false })).json();
     eq([bad.email.ok, /Microsoft sign-in for email failed \(401\): AADSTS7000215: Invalid client secret provided\.$/.test(bad.email.error)], [false, true], "token failure reported, first line only");
     if (JSON.stringify(bad).includes("GRAPHSECRET")) throw new Error("the secret leaked into a response");
+    // The app still holds company-wide Mail.Send in Entra: refused before Graph is called.
+    sesMode = "widegrant";
+    resetGraphToken();
+    const sendsBefore = sesCalls.length;
+    const wide = await (await call("/staff/op-c/welcome", { account: false })).json();
+    eq([wide.email.ok, /holds Mail\.Send in Microsoft Entra/.test(wide.email.error), sesCalls.length - sendsBefore], [false, true, 0], "company-wide grant refused");
     sesMode = "ok";
+    resetGraphToken();
 
     // A disabled account: the email is held rather than sent half-complete.
     const accts = get("_registry/accounts.json");

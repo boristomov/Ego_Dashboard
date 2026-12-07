@@ -1413,9 +1413,12 @@ async function casTraining(env, mutate) {
 // with an app-only token (client credentials). The app is scoped in Exchange
 // Online (RBAC for Applications) to that one mailbox, so its secret can send
 // as nobody else in the company; README "Staff onboarding" has the admin steps.
+// If the app also holds Mail.Send in Entra (a company-wide grant that the
+// Exchange scope adds to rather than limits), its tokens say so, and this
+// refuses to send until that grant is removed.
 
 const WELCOME_KEY_DEFAULT = "_registry/welcome.json";
-export const MAIL_FROM_DEFAULT = "info@aithoth.com";
+export const MAIL_FROM_DEFAULT = "egodash@aithoth.com";
 const DASHBOARD_URL_DEFAULT = "https://egodash.aithoth.com/";
 const WELCOME_MAX_LOG = 5000;
 const GRAPH_TOKEN_MARGIN_MS = 5 * 60 * 1000;
@@ -1486,6 +1489,25 @@ async function graphAccessToken(env) {
   return graphToken.value;
 }
 
+/**
+ * Application permissions granted in Entra, from the token's `roles` claim
+ * (null when the token is not a readable JWT). A grant made only through
+ * Exchange RBAC for Applications is not in the token. Pure, for the tests.
+ */
+export function tokenRoles(token) {
+  try {
+    const roles = JSON.parse(new TextDecoder().decode(b64urlDecode(String(token).split(".")[1]))).roles;
+    return Array.isArray(roles) ? roles : [];
+  } catch {
+    return null;
+  }
+}
+
+/** Entra grants that let the app read or send as any mailbox in the company. */
+export function companyWideMailRoles(roles) {
+  return (roles || []).filter((r) => /^(Mail\.(Send|ReadWrite|Read)(\.Shared)?|full_access_as_app)$/i.test(r));
+}
+
 /** The Graph sendMail body. Pure, for the tests. */
 export function graphMessage(msg) {
   return {
@@ -1504,12 +1526,22 @@ async function sendEmail(env, msg) {
   if (!m.configured) {
     throw new HttpError(503, "email is not set up yet (ego-registry needs GRAPH_TENANT_ID, GRAPH_CLIENT_ID and GRAPH_CLIENT_SECRET)");
   }
-  const send = async () =>
-    fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(m.from).replace("%40", "@")}/sendMail`, {
+  const send = async () => {
+    const token = await graphAccessToken(env);
+    const wide = companyWideMailRoles(tokenRoles(token));
+    if (wide.length) {
+      throw new HttpError(
+        503,
+        `not sent: the email app holds ${wide.join(", ")} in Microsoft Entra, which lets it act as any mailbox in the company. ` +
+          "Remove that API permission (and revoke its admin consent) on the app registration; the Exchange scope to the one mailbox is all it needs",
+      );
+    }
+    return fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(m.from).replace("%40", "@")}/sendMail`, {
       method: "POST",
-      headers: { authorization: `Bearer ${await graphAccessToken(env)}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(graphMessage(msg)),
     });
+  };
   let res = await send();
   if (res.status === 401) {
     // A token revoked or cut short: one retry with a fresh one.

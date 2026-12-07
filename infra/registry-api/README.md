@@ -112,37 +112,40 @@ last 5000). Never the code or the link. Created on first use like
 link from a Dev.
 
 Email goes through **Microsoft Graph**, sent as one Microsoft 365 mailbox
-(`MAIL_FROM`, default `info@aithoth.com`; a free shared mailbox such as
-`egodash@aithoth.com` works the same) with an app-only token (client
+(`MAIL_FROM`, default `egodash@aithoth.com`) with an app-only token (client
 credentials), cached until 5 minutes before it expires. It lands in that
 mailbox's Sent Items. The app can send as **that mailbox only**: Exchange
-Online RBAC for Applications scopes it, and it has no tenant-wide Mail.Send.
+Online RBAC for Applications scopes it, and it must hold no Mail.Send in
+Entra. An Entra grant is company-wide, and the Exchange scope adds to it rather
+than limiting it, so the Worker reads the token's `roles` and refuses to send
+while it lists `Mail.Send` (or any mailbox-wide mail permission).
 
 Admin steps (Microsoft 365 admin, once):
 
 1. Entra admin center › App registrations › New registration: name
    `egodash mail`, single tenant, no redirect URI. Note the **Application
-   (client) ID** and **Directory (tenant) ID**. Do **not** add Graph Mail.Send
-   under API permissions: an Entra grant is tenant-wide and would bypass the
-   scope below.
-2. Certificates & secrets › New client secret, 24 months. Copy its **Value**
-   straight into Cloudflare (below), and note the expiry date.
+   (client) ID** and **Directory (tenant) ID**. Under API permissions add
+   **nothing** for mail. If Microsoft Graph `Mail.Send` (Application) is
+   already there: its `…` menu › Revoke admin consent, then Remove permission.
+2. Certificates & secrets › New client secret, 24 months. Paste its **Value**
+   straight into Cloudflare (below), never into email or a chat, and note the
+   expiry date. A secret that was shown anywhere else: delete it here and make
+   a new one.
 3. Enterprise applications › `egodash mail`: note its **Object ID** (not the
    app registration's). Then in Exchange Online PowerShell:
 
    ```powershell
    Connect-ExchangeOnline
    New-ServicePrincipal -AppId <client ID> -ObjectId <enterprise app Object ID> -DisplayName "egodash mail"
-   New-ManagementScope -Name "egodash mail - info only" -RecipientRestrictionFilter "PrimarySmtpAddress -eq 'info@aithoth.com'"
-   New-ManagementRoleAssignment -App <client ID> -Role "Application Mail.Send" -CustomResourceScope "egodash mail - info only"
-   Test-ServicePrincipalAuthorization -Identity <client ID> -Resource info@aithoth.com   # InScope: True
-   Test-ServicePrincipalAuthorization -Identity <client ID> -Resource <any other mailbox> # InScope: False
+   New-ManagementScope -Name "egodash mail - egodash only" -RecipientRestrictionFilter "PrimarySmtpAddress -eq 'egodash@aithoth.com'"
+   New-ManagementRoleAssignment -App <client ID> -Role "Application Mail.Send" -CustomResourceScope "egodash mail - egodash only"
+   Test-ServicePrincipalAuthorization -Identity <client ID> -Resource egodash@aithoth.com   # InScope: True
+   Test-ServicePrincipalAuthorization -Identity <client ID> -Resource <any other mailbox>   # InScope: False
    ```
 
    Role assignments can take up to two hours to apply. (An Application Access
-   Policy, `New-ApplicationAccessPolicy -AccessRight RestrictAccess`, also
-   works, but it needs the tenant-wide Entra grant underneath; RBAC for
-   Applications does not.)
+   Policy, `New-ApplicationAccessPolicy -AccessRight RestrictAccess`, is the
+   older way; it needs the Entra grant underneath, which the Worker refuses.)
 
 Then on ego-registry:
 
@@ -152,7 +155,7 @@ Then on ego-registry:
 | `GRAPH_CLIENT_ID` | secret | Application (client) ID |
 | `GRAPH_CLIENT_SECRET` | secret | the client secret's Value |
 | `GRAPH_SECRET_EXPIRES` | var | the secret's expiry date, e.g. `2028-12-06`: the Staff tab warns Leads 30 days before |
-| `MAIL_FROM` | var | optional, default `info@aithoth.com` |
+| `MAIL_FROM` | var | optional, default `egodash@aithoth.com` |
 | `DASHBOARD_URL` | var | optional, the link in the email; default `ALLOWED_ORIGIN`, else `https://egodash.aithoth.com/` |
 
 Without the three secrets everything but the email still happens, and
