@@ -491,6 +491,163 @@ async function freshCardEntries(env, project, index) {
 }
 
 // ---------------------------------------------------------------------------
+// Playable copies of station takes' left-eye video
+// ---------------------------------------------------------------------------
+//
+// The data browser plays a station take's full left.mp4 from the raw bucket,
+// but the raw bucket moves objects over 10 MB to Deep Archive 30 days after
+// they are written, and nothing can stream from there. So each station take's
+// left.mp4 is also copied (server-side CopyObject, no bytes through the
+// Worker) to projects/<id>/play/<date>/<takeId>/left.mp4 in the processed
+// bucket, which uses Intelligent-Tiering and never archives. /file serves that
+// copy when it exists. A cron run (and a team visit to a project, at most every
+// few minutes) checks today, yesterday and two older days in turn, and copies
+// at most PLAY_COPY_MAX files, so the whole window is covered every few hours
+// within a small subrequest budget.
+
+const PLAY_COPY_DAYS = 28;       // look back this far: well inside the 30-day archive
+const PLAY_DAYS_PER_RUN = 4;     // today, yesterday and two older days in turn
+const PLAY_COPY_MAX = 3;         // CopyObject calls per run
+const PLAY_VISIT_EVERY_MS = 5 * 60_000;
+const PLAY_REL_RE = /^(\d{4}-\d\d-\d\d)\/([A-Za-z0-9][A-Za-z0-9_.-]{2,80})\/left\.mp4$/;
+const playState = { lastVisitRun: 0 };
+
+/** The processed-bucket key of a station take's playable copy, from its raw key relative to p/<id>/. Pure, for the self-test. */
+export function playKey(project, rel) {
+  if (!ID_RE.test(project || "")) return null;
+  const r = String(rel || "").replace(/^raw:/, "");
+  return PLAY_REL_RE.test(r) ? `projects/${project}/play/${r}` : null;
+}
+
+/** Which day folders this run lists: the newest two, then the next older ones after the cursor. Pure, for the self-test. */
+export function playDays(dates, cursor, nowMs, perRun = PLAY_DAYS_PER_RUN, maxDays = PLAY_COPY_DAYS) {
+  const oldest = new Date(nowMs - maxDays * 86_400_000).toISOString().slice(0, 10);
+  const window = [...new Set(dates)].filter((d) => /^\d{4}-\d\d-\d\d$/.test(d) && d >= oldest).sort().reverse();
+  const recent = window.slice(0, 2);
+  const older = window.slice(2);
+  const start = Math.max(0, older.findIndex((d) => d < (cursor || "9999")));
+  const take = [];
+  for (let i = 0; i < older.length && take.length < perRun - recent.length; i++) take.push(older[(start + i) % older.length]);
+  const next = take.length ? take[take.length - 1] : "";
+  return { days: [...recent, ...take], cursor: older.length && next === older[older.length - 1] ? "" : next };
+}
+
+/** Station takes in a day listing whose left.mp4 has no copy yet (oldest first). Pure, for the self-test. */
+export function playTodo(project, objects, copied) {
+  const base = `p/${project}/`;
+  const out = [];
+  for (const o of objects || []) {
+    if (!o.key.startsWith(base)) continue;
+    const rel = o.key.slice(base.length);
+    if (!PLAY_REL_RE.test(rel) || copied[rel.replace(/\/left\.mp4$/, "")]) continue;
+    if (o.storageClass && !/^(STANDARD|INTELLIGENT_TIERING|STANDARD_IA|ONEZONE_IA|GLACIER_IR)$/.test(o.storageClass)) continue;
+    out.push({ rel, key: o.key, size: o.size });
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+/** Drop state for takes older than the look-back window. Pure, for the self-test. */
+export function prunePlayState(state, nowMs, maxDays = PLAY_COPY_DAYS + 5) {
+  const oldest = new Date(nowMs - maxDays * 86_400_000).toISOString().slice(0, 10);
+  const keep = (m) => Object.fromEntries(Object.entries(m || {}).filter(([k]) => k.slice(0, 10) >= oldest));
+  return { ...state, copied: keep(state.copied), failed: keep(state.failed) };
+}
+
+/** Server-side copy of one raw left.mp4 into the processed bucket, as video/mp4 in Intelligent-Tiering. */
+async function copyForPlay(env, project, t) {
+  const c = creds(env);
+  const res = await s3Fetch(c, {
+    method: "PUT",
+    key: playKey(project, t.rel),
+    headers: {
+      "x-amz-copy-source": `/${env.RAW_BUCKET}/${t.key.split("/").map(uriEncode).join("/")}`,
+      "x-amz-metadata-directive": "REPLACE",
+      "x-amz-tagging-directive": "REPLACE",
+      "x-amz-storage-class": "INTELLIGENT_TIERING",
+      "content-type": "video/mp4",
+      "cache-control": "private, max-age=86400",
+    },
+  });
+  // CopyObject can answer 200 and still fail in the body.
+  const xml = await res.text();
+  if (/<Error>/.test(xml)) throw new Error(`copy failed: ${(/<Code>([^<]*)<\/Code>/.exec(xml) || [])[1] || "unknown"}`);
+}
+
+/** One pass for one project: list a few day folders, copy what is missing, remember it. Returns what it did. */
+async function playCopyProject(env, project, nowMs = Date.now(), budget = { copies: PLAY_COPY_MAX }) {
+  const raw = { ...creds(env), bucket: env.RAW_BUCKET };
+  const daysList = await listObjects(raw, `p/${project}/`, "/", 2);
+  const dates = daysList.prefixes.map((p) => p.slice(`p/${project}/`.length, -1));
+  if (!dates.length) return { project, copied: 0, days: [] };
+  const key = `projects/${project}/play/state.json`;
+  let state = { schema: "ego-play-copies/1", cursor: "", copied: {}, failed: {} };
+  try {
+    const { url: u, headers } = await signGet({ ...creds(env), key });
+    const r = await fetch(u, { headers });
+    if (r.ok) state = { ...state, ...(await r.json()) };
+  } catch {
+    /* start fresh */
+  }
+  const plan = playDays(dates, state.cursor, nowMs);
+  let changed = plan.cursor !== state.cursor;
+  state.cursor = plan.cursor;
+  let copied = 0;
+  for (const d of plan.days) {
+    if (budget.copies <= 0) break;
+    const { objects } = await listObjects(raw, `p/${project}/${d}/`, null, 2);
+    for (const t of playTodo(project, objects, state.copied)) {
+      if (budget.copies <= 0) break;
+      budget.copies -= 1;
+      const id = t.rel.replace(/\/left\.mp4$/, "");
+      try {
+        await copyForPlay(env, project, t);
+        state.copied[id] = { bytes: t.size, at: new Date(nowMs).toISOString() };
+        delete state.failed[id];
+        copied += 1;
+      } catch (err) {
+        state.failed[id] = { error: String(err.message || err).slice(0, 160), at: new Date(nowMs).toISOString() };
+      }
+      changed = true;
+    }
+  }
+  if (changed) {
+    state = prunePlayState({ ...state, updated_at: new Date(nowMs).toISOString() }, nowMs);
+    await putJson(creds(env), key, state, { "cache-control": "no-cache" });
+  }
+  return { project, copied, days: plan.days, failed: Object.keys(state.failed).length };
+}
+
+/** Every project with station takes: one pass each, sharing the copy budget. */
+async function runPlayCopies(env, nowMs = Date.now()) {
+  if (!env.RAW_BUCKET || !env.PROJECTS_BUCKET) return [];
+  await refreshProjects(env, nowMs);
+  const budget = { copies: PLAY_COPY_MAX };
+  const out = [];
+  for (const id of Object.keys(projects(env))) {
+    if (!ID_RE.test(id)) continue;
+    try {
+      out.push(await playCopyProject(env, id, nowMs, budget));
+    } catch (err) {
+      out.push({ project: id, error: String(err.message || err).slice(0, 160) });
+    }
+  }
+  return out;
+}
+
+/** /file for a station take's left.mp4: the playable copy when there is one. */
+async function playableKey(env, project, rel) {
+  const k = playKey(project, rel);
+  if (!k) return null;
+  try {
+    const { url: u, headers } = await signS3({ ...creds(env), method: "HEAD", key: k });
+    const r = await fetch(u, { method: "HEAD", headers });
+    return r.ok ? k : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Takes in the stations' current layout (<Task>/<session>/): found by listing
 // ---------------------------------------------------------------------------
 //
@@ -1179,6 +1336,11 @@ async function deleteRecording(env, project, item, who) {
 // ---------------------------------------------------------------------------
 
 export default {
+  // Cron Trigger (dashboard: Settings > Trigger events > Cron, e.g. every 10 minutes).
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runPlayCopies(env).then((r) => console.log("play copies", JSON.stringify(r))).catch((e) => console.log("play copies failed", e)));
+  },
+
   async fetch(request, env, ctx) {
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
@@ -1242,13 +1404,21 @@ export default {
         if (legacy && !grant.adm) return json({ error: "not your file" }, 403);
         const raw = legacy || k.startsWith("raw:");
         if (raw && !env.RAW_BUCKET) return json({ error: "raw files are not configured" }, 500);
-        const key = legacy ? legacyKey(k) : raw ? rawKey(project, k) : fileKey(project, k);
+        let key = legacy ? legacyKey(k) : raw ? rawKey(project, k) : fileKey(project, k);
         if (!key) return json({ error: "bad key" }, 400);
+        // A station take's full video: its playable copy in the processed bucket when
+        // there is one (the raw file is archived 30 days after recording).
+        const copy = raw && !legacy ? await playableKey(env, project, k) : null;
+        const fromRaw = raw && !copy;
+        if (copy) key = copy;
         const query = {};
         if (url.searchParams.get("dl") === "1") {
           query["response-content-disposition"] = `attachment; filename="${key.split("/").pop()}"`;
+        } else if (fromRaw && /\.mp4$/.test(key)) {
+          // The stations upload as binary/octet-stream; some browsers will only play video/mp4.
+          query["response-content-type"] = "video/mp4";
         }
-        const { url: signed } = await signGet({ ...creds(env), ...(raw ? { bucket: env.RAW_BUCKET } : {}), key, query, presignSeconds: FILE_URL_TTL_S });
+        const { url: signed } = await signGet({ ...creds(env), ...(fromRaw ? { bucket: env.RAW_BUCKET } : {}), key, query, presignSeconds: FILE_URL_TTL_S });
         return new Response(null, { status: 302, headers: { ...cors, location: signed, "cache-control": "private, max-age=600" } });
       }
 
@@ -1302,6 +1472,11 @@ export default {
           : { schema: "ego-project-index/1", project: id, title: projects(env)[id] || id, updated_at: new Date().toISOString(), clips: [] };
         // Takes straight from the stations: shown now, written to the index in the background.
         const fresh = await freshCardEntries(env, id, stored);
+        // Keep their full videos playable past the raw bucket's 30-day archive (the cron does this too).
+        if (who.admin && ctx?.waitUntil && Date.now() - playState.lastVisitRun > PLAY_VISIT_EVERY_MS) {
+          playState.lastVisitRun = Date.now();
+          ctx.waitUntil(playCopyProject(env, id).catch(() => null));
+        }
         // Uploads in the stations' current layout: the team's page loads find them.
         const found = who.admin ? await freshLegacyEntries(env, id, stored) : [];
         if (fresh.length || found.length) {

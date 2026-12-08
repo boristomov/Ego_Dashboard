@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, projectsFromRegistry, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -406,6 +406,60 @@ if (process.env.LIVE_DELETE === "1" && process.env.RAW_BUCKET) {
     "a team grant opens a take's preview in the raw bucket");
   const cr = await worker.fetch(new Request(`https://p.example/file?p=wirestock-my&k=${k}&g=${cli}`), cfg);
   check(cr.status === 403, "a client grant cannot open raw-bucket files");
+}
+
+// ---- playable copies of station takes' left-eye video ----
+{
+  check(playKey("wirestock-my", "raw:2026-12-08/R02-20261208T083057Z/left.mp4") === "projects/wirestock-my/play/2026-12-08/R02-20261208T083057Z/left.mp4",
+    "a station take's left.mp4 has a playable-copy key");
+  check(playKey("wirestock-my", "raw:2026-12-08/R02-20261208T083057Z/right.mp4") === null
+    && playKey("wirestock-my", "raw:2026-12-08/../x/left.mp4") === null && playKey("Bad Id", "raw:2026-12-08/R02-x1/left.mp4") === null,
+    "only the left eye, inside the project, gets one");
+  const nowMs = Date.parse("2026-12-08T12:00:00Z");
+  const dates = ["2026-10-01", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-08", "junk"];
+  const r1 = playDays(dates, "", nowMs);
+  check(r1.days.join() === "2026-12-08,2026-12-06,2026-12-05,2026-12-04" && r1.cursor === "2026-12-04", "today, yesterday's folder, then the next older days");
+  const r2 = playDays(dates, r1.cursor, nowMs);
+  check(r2.days.join() === "2026-12-08,2026-12-06,2026-12-03,2026-12-02", "the next run carries on further back");
+  const r3 = playDays(dates, r2.cursor, nowMs);
+  check(r3.days.join() === "2026-12-08,2026-12-06,2026-12-01,2026-12-05" && !r3.days.includes("2026-10-01"),
+    "and wraps round, never past the 28-day window");
+  const objs = [
+    { key: "p/wirestock-my/2026-12-08/R02-20261208T083057Z/left.mp4", size: 5, storageClass: "STANDARD" },
+    { key: "p/wirestock-my/2026-12-08/R02-20261208T083057Z/right.mp4", size: 5, storageClass: "STANDARD" },
+    { key: "p/wirestock-my/2026-12-08/R02-20261208T082714Z/left.mp4", size: 4, storageClass: "STANDARD" },
+    { key: "p/wirestock-my/2026-12-08/R02-20261208T090402Z/take.json", size: 1, storageClass: "STANDARD" },
+    { key: "p/wirestock-my/2026-12-08/R02-20261208T070000Z/left.mp4", size: 3, storageClass: "DEEP_ARCHIVE" },
+  ];
+  const todo = playTodo("wirestock-my", objs, { "2026-12-08/R02-20261208T082714Z": { bytes: 4 } });
+  check(todo.length === 1 && todo[0].rel === "2026-12-08/R02-20261208T083057Z/left.mp4", "copies only uploaded left videos not copied yet, never from archive");
+  const pruned = prunePlayState({ copied: { "2026-10-01/a": {}, "2026-12-01/b": {} }, failed: { "2026-10-02/c": {} } }, nowMs);
+  check(Object.keys(pruned.copied).join() === "2026-12-01/b" && !Object.keys(pruned.failed).length, "state forgets takes past the window");
+
+  // /file: the copy when it exists, else the raw file labelled as video.
+  const cfg = { ...env, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "secret", AWS_REGION: "us-west-2",
+    PROJECTS_BUCKET: "bucket", RAW_BUCKET: "raw" };
+  const grant = await mint({ kind: "grant", p: "wirestock-my", sub: "buyer@client.example", exp: now() + 60 }, CLIENT_TOKEN_SECRET);
+  const k = encodeURIComponent("raw:2026-12-08/R02-20261208T083057Z/left.mp4");
+  const realFetch = globalThis.fetch;
+  const heads = [];
+  try {
+    globalThis.fetch = async (u, init) => { heads.push([init?.method, String(u)]); return new Response(null, { status: copyExists ? 200 : 404 }); };
+    var copyExists = true;
+    const a1 = await worker.fetch(new Request(`https://p.example/file?p=wirestock-my&k=${k}&g=${grant}`), cfg);
+    const l1 = a1.headers.get("location") || "";
+    check(a1.status === 302 && l1.startsWith("https://bucket.s3.us-west-2.amazonaws.com/projects/wirestock-my/play/2026-12-08/R02-20261208T083057Z/left.mp4?")
+      && heads[0]?.[0] === "HEAD", "a take with a playable copy plays the copy");
+    copyExists = false;
+    const a2 = await worker.fetch(new Request(`https://p.example/file?p=wirestock-my&k=${k}&g=${grant}`), cfg);
+    const l2 = a2.headers.get("location") || "";
+    check(a2.status === 302 && l2.startsWith("https://raw.s3.us-west-2.amazonaws.com/p/wirestock-my/2026-12-08/R02-20261208T083057Z/left.mp4?")
+      && l2.includes("response-content-type=video%2Fmp4"), "without one it plays the raw file, labelled video/mp4");
+    const a3 = await worker.fetch(new Request(`https://p.example/file?p=wirestock-my&k=${encodeURIComponent("raw:2026-12-08/R02-20261208T083057Z/thumb.jpg")}&g=${grant}`), cfg);
+    check(a3.status === 302 && heads.length === 2 && !(a3.headers.get("location") || "").includes("response-content-type"), "other files go straight to the raw bucket");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : "\nall project checks passed");

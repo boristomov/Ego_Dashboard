@@ -117,7 +117,7 @@ function stationFallbackNote(item: Item, hasFull: boolean): string {
     : item.upload === "pending"
       ? "the station is still uploading it"
       : ageDays > 30
-        ? "full videos move to archive storage 30 days after recording"
+        ? "it is over 30 days old and has no playable copy"
         : "it could not be loaded";
   return `Full video unavailable: ${why}. Showing the 15 s monitoring snippet instead.`;
 }

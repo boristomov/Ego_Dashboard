@@ -169,3 +169,28 @@ it writes first.
 - IAM: `iam-policy.json` adds GetObject on raw `_registry/registry.json` and
   `p/*`; `iam-delete-policy.json` adds PutObject on `projects/*/docs/*` and
   `projects/_ops/*`.
+
+## Full videos of station takes stay playable (Dec 2026)
+
+The data browser plays a station take's full `left.mp4` (1080p60), not the 15 s
+monitoring snippet. The raw bucket moves objects over 10 MB to Deep Archive 30
+days after they are written, and nothing can stream from there, so the Worker
+keeps a playable copy of each station take's left eye:
+
+- **Where:** `projects/<id>/play/<date>/<takeId>/left.mp4` in the processed
+  bucket (Intelligent-Tiering, never archived), as `video/mp4`. Progress is in
+  `projects/<id>/play/state.json` (`copied`, `failed`, a cursor).
+- **When:** a Cron Trigger (`scheduled`, every 10 minutes: Settings › Trigger
+  events › Cron) and a team visit to the project (at most every 5 minutes).
+  Each pass lists today, yesterday and two older day folders in turn (28-day
+  window) and makes at most 3 server-side copies (CopyObject: no bytes through
+  the Worker).
+- **Playing:** `/file` with `raw:<date>/<takeId>/left.mp4` HEADs the copy and
+  presigns it when it exists; otherwise it presigns the raw file with
+  `response-content-type=video/mp4` (the stations upload as
+  `binary/octet-stream`).
+- **IAM:** `apply-iam-2026-12c.sh` adds PutObject on `projects/*/play/*` to the
+  Worker's user. Without it playback still works; copies are logged under
+  `failed` in `state.json`.
+- **Cost:** about 6 GB per recorded hour (left eye only), cents per recorded
+  hour per month in Intelligent-Tiering.
