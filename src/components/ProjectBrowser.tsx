@@ -109,6 +109,20 @@ function fromClip(c: ProjectClip): Item {
   };
 }
 
+/** What ended a station take, in words ("the Stop button (touch)", "pedal key Space", ...). */
+function stoppedByText(by: { source: string; pointer?: string; key?: string }): string {
+  const how = by.pointer === "touch" ? " (touch)" : by.pointer === "mouse" ? " (mouse or remote screen)" : "";
+  switch (by.source) {
+    case "button": return `the Stop button${how}`;
+    case "panel": return `the panel's Stop button${how}`;
+    case "key": return by.key ? `pedal / key ${by.key}` : "a pedal / key";
+    case "gesture": return "the 🤟 gesture";
+    case "shutdown": return "a recorder shutdown";
+    case "api": return "the recorder API";
+    default: return "unknown (older station software)";
+  }
+}
+
 /** Why a station take shows its 15 s monitoring snippet instead of the full video. */
 function stationFallbackNote(item: Item, hasFull: boolean): string {
   const ageDays = item.start ? (Date.now() - item.start.getTime()) / 86_400_000 : 0;
@@ -954,11 +968,12 @@ const ItemCard = memo(function ItemCard({
         {doc.admin && !item.sample && (
           <div className="flex flex-col gap-1.5">
             <QaStrip checks={item.checks} durationSec={item.durationSec} />
-            {item.qa && (item.qa.site || item.qa.operator) && (
+            {item.qa && (item.qa.site || item.qa.operator || item.qa.stopped_by) && (
               <div className="text-[0.66rem] text-text-dim">
                 {item.qa.site && <>Site {item.qa.site}</>}
                 {item.qa.site && item.qa.operator && " · "}
                 {item.qa.operator && <>operator {item.qa.operator}</>}
+                {item.qa.stopped_by && <>{(item.qa.site || item.qa.operator) && " · "}stopped by {stoppedByText(item.qa.stopped_by)}</>}
               </div>
             )}
             <QaChecklist checks={item.checks} />

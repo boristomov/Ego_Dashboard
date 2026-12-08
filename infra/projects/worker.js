@@ -418,6 +418,7 @@ export function cardEntry(project, card, etag, modified) {
     qa: {
       site: card.site || null,
       operator: card.operator?.name || null,
+      stopped_by: card.stoppedBy?.source ? card.stoppedBy : null,
       brightness: card.brightness?.mean ?? null,
       checked_at: card.builtAt || null,
     },

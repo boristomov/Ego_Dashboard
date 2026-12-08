@@ -68,7 +68,14 @@ export type ProjectClip = {
   /** Admins only: relabelled in the data browser; set until the publisher has updated the clip's files. */
   relabel?: { task_name: string; from?: string | null; by?: string; at?: string } | null;
   /** Admins only (scripts/project_feed.py): facts behind the checklist. */
-  qa?: { site?: string; operator?: string; brightness?: number | null; checked_at?: string } | null;
+  qa?: {
+    site?: string;
+    operator?: string;
+    brightness?: number | null;
+    checked_at?: string;
+    /** What ended a station take (recorder 2026-12-08+): Stop button, pedal key, gesture, API, shutdown. */
+    stopped_by?: { source: string; pointer?: string; key?: string; at?: string } | null;
+  } | null;
   /** A preview-only card: the take is not packaged yet. */
   unpackaged?: boolean;
   /** "card": straight from a station's take.json, minutes after recording (the team only). */

@@ -222,6 +222,12 @@ export function VideoPlayerModal({
           </button>
         </div>
 
+        {speed !== 1 && (
+          <div className="border-b border-border bg-accent/15 px-4 py-1.5 text-[0.75rem] text-accent-hover">
+            Playing at {speed}× speed (your review speed). Pick 1× above for real time.
+          </div>
+        )}
+
         {showNote && (
           <div className="border-b border-border bg-amber-500/10 px-4 py-2 text-[0.75rem] text-amber-200">{fallbackNote}</div>
         )}
