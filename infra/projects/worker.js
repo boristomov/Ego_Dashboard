@@ -639,7 +639,7 @@ async function playableKey(env, project, rel) {
   const k = playKey(project, rel);
   if (!k) return null;
   try {
-    const { url: u, headers } = await signS3({ ...creds(env), method: "HEAD", key: k });
+    const { url: u, headers } = await signS3({ ...creds(env), method: "HEAD", key: k, body: undefined });
     const r = await fetch(u, { method: "HEAD", headers });
     return r.ok ? k : null;
   } catch {
