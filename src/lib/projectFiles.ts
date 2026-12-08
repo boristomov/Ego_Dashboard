@@ -14,6 +14,13 @@ export function fileBadge(name: string, clipId: string): string {
     "audio.flac": "AUDIO",
     "audio.json": "AUDIO META",
     "metadata.json": "META",
+    // A take straight from a station (take card) keeps the recorder's own names.
+    "left.mp4": "MP4 L",
+    "right.mp4": "MP4 R",
+    "frames.csv": "FRAMES",
+    "imu.csv": "IMU",
+    "calibration.json": "CALIB",
+    "monitor_clip.webm": "SNIPPET",
   };
   return map[rest] ?? rest.replace(/^[_.]/, "").toUpperCase();
 }

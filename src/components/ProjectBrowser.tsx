@@ -109,6 +109,19 @@ function fromClip(c: ProjectClip): Item {
   };
 }
 
+/** Why a station take shows its 15 s monitoring snippet instead of the full video. */
+function stationFallbackNote(item: Item, hasFull: boolean): string {
+  const ageDays = item.start ? (Date.now() - item.start.getTime()) / 86_400_000 : 0;
+  const why = !hasFull
+    ? "the station has not uploaded it"
+    : item.upload === "pending"
+      ? "the station is still uploading it"
+      : ageDays > 30
+        ? "full videos move to archive storage 30 days after recording"
+        : "it could not be loaded";
+  return `Full video unavailable: ${why}. Showing the 15 s monitoring snippet instead.`;
+}
+
 function fromSample(s: SampleSession): Item {
   return {
     id: s.session,
@@ -753,7 +766,11 @@ const ItemCard = memo(function ItemCard({
   const canRelabel = doc.admin && !item.sample && !!doc.tasks?.length;
   const bytes = item.files.reduce((n, f) => n + (f.bytes || 0), 0);
   const main = item.files.find((f) => fileBadge(f.name, item.id) === "MP4 L");
-  const canPlay = !!item.preview;
+  // A take straight from a station: its preview is the 15 s monitoring snippet,
+  // so the browser plays the full left-eye video and keeps the snippet as a fallback.
+  const fromStation = item.prefix.startsWith("raw:") || item.prefix.startsWith("legacy:");
+  const fullKey = main && !item.sample ? `${item.prefix}/${main.name}` : null;
+  const canPlay = !!item.preview || !!fullKey;
   const flagKey = itemFlagKey(doc.project, item);
 
   return (
@@ -968,10 +985,12 @@ const ItemCard = memo(function ItemCard({
         </div>
       </div>
 
-      {playing && item.preview && (
+      {playing && (item.preview || fullKey) && (
         <VideoPlayerModal
-          src={projectFileUrl(doc, item.preview)}
-          fullSrc={main && !item.sample ? projectFileUrl(doc, `${item.prefix}/${main.name}`) : undefined}
+          src={projectFileUrl(doc, item.preview || fullKey!)}
+          fullSrc={fullKey ? projectFileUrl(doc, fullKey) : undefined}
+          fullOnly={fromStation}
+          fallbackNote={fromStation ? stationFallbackNote(item, !!fullKey) : undefined}
           downloadSrc={main ? projectFileUrl(doc, `${item.prefix}/${main.name}`, true) : undefined}
           downloadBytes={main?.bytes ?? 0}
           title={item.title}

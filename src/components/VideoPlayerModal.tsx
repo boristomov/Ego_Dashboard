@@ -33,6 +33,8 @@ export function VideoPlayerModal({
   title,
   subtitle,
   onClose,
+  fullOnly = false,
+  fallbackNote,
 }: {
   /** The light browser preview (1080p30). */
   src: string;
@@ -45,6 +47,13 @@ export function VideoPlayerModal({
   title: string;
   subtitle?: string;
   onClose: () => void;
+  /**
+   * Takes straight from a station: the full take (1080p60) is the only choice and
+   * `src` is the 15 s monitoring snippet, played only when the full take cannot be.
+   */
+  fullOnly?: boolean;
+  /** Said above the player when the full take could not be played and `src` stands in. */
+  fallbackNote?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { requestAccess, chargeDownload } = useAccessGate();
@@ -55,7 +64,11 @@ export function VideoPlayerModal({
   const speed = isAdmin ? chosenSpeed : 1;
   // Original quality (the delivered 1080p60 file) unless the viewer picked the light preview.
   const [quality, setQuality] = useState(savedQuality);
-  const playSrc = quality === "full" && fullSrc ? fullSrc : src;
+  // The full file failed to load (still uploading, archived, or refused): fall back to src.
+  const [fullFailed, setFullFailed] = useState(false);
+  const wantFull = !!fullSrc && (fullOnly || quality === "full");
+  const playSrc = wantFull && !fullFailed ? fullSrc : src;
+  const showNote = (fullFailed || (fullOnly && !fullSrc)) && !!fallbackNote;
   const resumeAt = useRef<number | null>(null);
   const chooseQuality = (q: "full" | "light") => {
     if (q === quality) return;
@@ -123,7 +136,7 @@ export function VideoPlayerModal({
               </div>
             )}
           </div>
-          {fullSrc && (
+          {fullSrc && !fullOnly && (
             <div
               role="radiogroup"
               aria-label="Video quality"
@@ -209,6 +222,10 @@ export function VideoPlayerModal({
           </button>
         </div>
 
+        {showNote && (
+          <div className="border-b border-border bg-amber-500/10 px-4 py-2 text-[0.75rem] text-amber-200">{fallbackNote}</div>
+        )}
+
         {/* Player */}
         <div className="flex-1 bg-black">
           <video
@@ -217,6 +234,9 @@ export function VideoPlayerModal({
             controls
             autoPlay
             playsInline
+            onError={() => {
+              if (playSrc === fullSrc && fullSrc !== src) setFullFailed(true);
+            }}
             onLoadedMetadata={(e) => {
               e.currentTarget.playbackRate = speed;
               if (resumeAt.current != null) {
