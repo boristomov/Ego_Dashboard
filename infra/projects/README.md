@@ -180,11 +180,14 @@ keeps a playable copy of each station take's left eye:
 - **Where:** `projects/<id>/play/<date>/<takeId>/left.mp4` in the processed
   bucket (Intelligent-Tiering, never archived), as `video/mp4`. Progress is in
   `projects/<id>/play/state.json` (`copied`, `failed`, a cursor).
-- **When:** a Cron Trigger (`scheduled`, every 10 minutes: Settings › Trigger
-  events › Cron) and a team visit to the project (at most every 5 minutes).
-  Each pass lists today, yesterday and two older day folders in turn (28-day
-  window) and makes at most 3 server-side copies (CopyObject: no bytes through
-  the Worker).
+- **When:** a Cron Trigger only (`scheduled`, every 10 minutes: Settings ›
+  Trigger events › Cron). Each pass lists today, yesterday and two older day
+  folders in turn (28-day window) and makes at most 3 server-side copies
+  (CopyObject: no bytes through the Worker), about 15 subrequests in all.
+- **Subrequest budget:** the Workers free plan allows 50 subrequests per
+  invocation. A project page load reads at most 10 changed take cards, and
+  scans the older `<Task>/<session>/` layout only on a load with no new cards
+  (cards ~24, scan ~38, never both).
 - **Playing:** `/file` with `raw:<date>/<takeId>/left.mp4` HEADs the copy and
   presigns it when it exists; otherwise it presigns the raw file with
   `response-content-type=video/mp4` (the stations upload as

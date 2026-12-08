@@ -371,7 +371,7 @@ export function fileKey(project, rel) {
 // writing at the same moment wins and the next visit retries).
 
 const CARD_DAYS = 7;
-const CARD_FETCH_MAX = 25;
+const CARD_FETCH_MAX = 10;      // card reads per page load: the free plan allows 50 subrequests in all
 const FILE_LABEL = {
   "left.mp4": "Left eye video",
   "right.mp4": "Right eye video",
@@ -500,17 +500,15 @@ async function freshCardEntries(env, project, index) {
 // left.mp4 is also copied (server-side CopyObject, no bytes through the
 // Worker) to projects/<id>/play/<date>/<takeId>/left.mp4 in the processed
 // bucket, which uses Intelligent-Tiering and never archives. /file serves that
-// copy when it exists. A cron run (and a team visit to a project, at most every
-// few minutes) checks today, yesterday and two older days in turn, and copies
-// at most PLAY_COPY_MAX files, so the whole window is covered every few hours
-// within a small subrequest budget.
+// copy when it exists. A cron run checks today, yesterday and two older days in
+// turn and copies at most PLAY_COPY_MAX files (about 15 subrequests in all), so
+// the whole window is covered every few hours. Page loads never copy: they are
+// close to the 50-subrequest limit already.
 
 const PLAY_COPY_DAYS = 28;       // look back this far: well inside the 30-day archive
 const PLAY_DAYS_PER_RUN = 4;     // today, yesterday and two older days in turn
 const PLAY_COPY_MAX = 3;         // CopyObject calls per run
-const PLAY_VISIT_EVERY_MS = 5 * 60_000;
 const PLAY_REL_RE = /^(\d{4}-\d\d-\d\d)\/([A-Za-z0-9][A-Za-z0-9_.-]{2,80})\/left\.mp4$/;
-const playState = { lastVisitRun: 0 };
 
 /** The processed-bucket key of a station take's playable copy, from its raw key relative to p/<id>/. Pure, for the self-test. */
 export function playKey(project, rel) {
@@ -661,9 +659,9 @@ async function playableKey(env, project, rel) {
 // project_feed.py run wrote are never touched; its fuller checks win.
 
 const LEGACY_SINCE_DEFAULT = { "wirestock-my": "20261126" };
-const LEGACY_LIST_MAX = 12;       // task folders listed per scan
-const LEGACY_NEW_MAX = 8;         // new takes read per scan (two requests each)
-const LEGACY_RECHECK_MAX = 4;     // still-uploading takes re-listed per scan
+const LEGACY_LIST_MAX = 8;        // task folders listed per scan
+const LEGACY_NEW_MAX = 5;         // new takes read per scan (two requests each)
+const LEGACY_RECHECK_MAX = 2;     // still-uploading takes re-listed per scan
 const LEGACY_SCAN_EVERY_MS = 60_000;
 const LEGACY_TASKS_TTL_MS = 10 * 60_000;
 const LEGACY_HOT_DAYS = 14;
@@ -1472,13 +1470,10 @@ export default {
           : { schema: "ego-project-index/1", project: id, title: projects(env)[id] || id, updated_at: new Date().toISOString(), clips: [] };
         // Takes straight from the stations: shown now, written to the index in the background.
         const fresh = await freshCardEntries(env, id, stored);
-        // Keep their full videos playable past the raw bucket's 30-day archive (the cron does this too).
-        if (who.admin && ctx?.waitUntil && Date.now() - playState.lastVisitRun > PLAY_VISIT_EVERY_MS) {
-          playState.lastVisitRun = Date.now();
-          ctx.waitUntil(playCopyProject(env, id).catch(() => null));
-        }
-        // Uploads in the stations' current layout: the team's page loads find them.
-        const found = who.admin ? await freshLegacyEntries(env, id, stored) : [];
+        // Uploads in the stations' older layout: the team's page loads find them, on a
+        // load that had no new cards to read (one load must stay under 50 subrequests:
+        // ~24 for cards, ~38 for this scan, never both).
+        const found = who.admin && !fresh.length ? await freshLegacyEntries(env, id, stored) : [];
         if (fresh.length || found.length) {
           if (fresh.length) stored = mergeCards(stored, fresh);
           if (found.length) stored = mergeLegacy(stored, found);
