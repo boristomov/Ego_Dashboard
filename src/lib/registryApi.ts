@@ -228,8 +228,21 @@ export function saveAccount(a: Partial<Account> & { id: string }): Promise<{ ok:
 }
 
 /** A one-time setup code (72 h). Returned once; the Worker keeps only its hash. */
-export function inviteAccount(id: string): Promise<{ ok: true; login: string; exp: string; code: string }> {
-  return req(`/accounts/${encodeURIComponent(id)}/invite`, { method: "POST" });
+/** What happened to the welcome email, when one was asked for. */
+export type InviteEmail = { ok: boolean; to: string | null; at?: string; error?: string };
+
+/**
+ * A one-time setup link for the account. With sendEmail, the registry also emails
+ * the person their login and the link (accounts that sign in with an email address).
+ */
+export function inviteAccount(
+  id: string,
+  opts: { sendEmail?: boolean } = {},
+): Promise<{ ok: true; login: string; exp: string; code: string; email?: InviteEmail }> {
+  return req(`/accounts/${encodeURIComponent(id)}/invite`, {
+    method: "POST",
+    ...(opts.sendEmail ? { body: JSON.stringify({ sendEmail: true }), headers: { "content-type": "application/json" } } : {}),
+  });
 }
 
 /** The link a person opens to set their password. */

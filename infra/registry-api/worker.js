@@ -1736,6 +1736,113 @@ ${esc(help)}${setup ? "<br>Link expired? Ask your Lead to send this email again.
   return { subject, text, html };
 }
 
+// What each role can do, for the account welcome email.
+const ROLE_ACCESS = {
+  dev: ["Dev", "Everything in egodash: stations, monitoring, the data browser, data operations, client connections and every account."],
+  lead: ["Lead", "Stations, monitoring, the data browser, data operations and your team's performance. You can add operators."],
+  client: ["Client", "Your projects in the data browser, and Training."],
+  operator: ["Operator", "Your own performance and Training."],
+};
+
+/**
+ * The welcome email for an account made in Data operations > Accounts (a Dev,
+ * Lead or Client who signs in with their email address): their login and a
+ * one-time link to choose their password. A password never appears: nobody but
+ * the person ever has one. Pure, for the tests. Same look as welcomeEmail().
+ */
+export function accountWelcomeEmail({ name, login, role, setup, dashboardUrl, replyTo, projects = [], preview = false }) {
+  const [roleLabel, access] = ROLE_ACCESS[role] || ROLE_ACCESS.operator;
+  const exp = formatExpiry(setup.exp, null);
+  const subject = (preview ? "[Preview] " : "") + `Your egodash login (${roleLabel} access)`;
+  const help = replyTo ? "Questions? Reply to this email." : "Questions? Ask whoever added you.";
+  const projectLine = role === "client" && projects.length ? `Projects: ${projects.join(", ")}` : null;
+  const steps = [
+    ["Set your password", "Open the one-time link in this email and choose at least 10 characters. Nobody else will ever see it."],
+    ["Sign in to egodash", `Use your email address, ${login}, and your new password.`],
+    role === "client"
+      ? ["Open the data browser", "Your projects' recordings, with their quality checks, are there."]
+      : ["Have a look around", "Recording stations and Monitoring show the fleet live; Training has the operator course."],
+  ];
+
+  const text = [
+    ...(preview ? ["PREVIEW: sample details. No account was made and the link only opens egodash.", ""] : []),
+    `Hello ${name},`,
+    "",
+    `You have an egodash account with ${roleLabel} access. ${access}`,
+    "",
+    `Login:   ${login}`,
+    `Access:  ${roleLabel}`,
+    ...(projectLine ? [projectLine] : []),
+    "",
+    `Set your password. One-time link, valid until ${exp}:`,
+    setup.url,
+    "",
+    "Your first steps:",
+    ...steps.map(([t, d], i) => `  ${i + 1}. ${t}. ${d}`),
+    "",
+    `egodash: ${dashboardUrl}`,
+    "",
+    help,
+    "Link expired? Ask for a new one: an admin can send this email again from Data operations > Accounts.",
+    "",
+    "egodash · AIThoth",
+  ].join("\n");
+
+  const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  const MONO = "'SFMono-Regular',Menlo,Consolas,'Liberation Mono',monospace";
+  const INK = "#0b1020";
+  const MUTED = "#5b6178";
+  const ACCENT = "#7c5cff";
+  const label = `font:700 11px/1 ${FONT};letter-spacing:.14em;text-transform:uppercase;color:#8a8fa8;margin:0 0 10px 0`;
+  const tileNote = `font:400 12px/1.45 ${FONT};color:${MUTED};margin:10px 0 0 0`;
+  const tile = (inner) =>
+    `<td class="tile" valign="top" width="50%" style="padding:6px"><div style="border:1px solid #e6e8f0;border-radius:14px;padding:16px 18px;background:#fbfbfe;min-height:96px">${inner}</div></td>`;
+  const loginTile = tile(`<p style="${label}">Your login</p><p style="font:700 16px/1.3 ${MONO};color:${INK};margin:0;word-break:break-all">${esc(login)}</p><p style="${tileNote}">Your email address</p>`);
+  const roleTile = tile(
+    `<p style="${label}">Access</p><p style="font:800 22px/1.1 ${FONT};color:${INK};margin:0">${esc(roleLabel)}</p>` +
+      `<p style="${tileNote}">${esc(projectLine || access)}</p>`,
+  );
+  const stepRows = steps
+    .map(
+      ([t, d], i) =>
+        `<tr><td valign="top" width="34" style="padding:0 0 14px 0"><div style="width:24px;height:24px;line-height:24px;border-radius:12px;background:${INK};color:#ffffff;text-align:center;font:700 12px/24px ${FONT}">${i + 1}</div></td>` +
+        `<td valign="top" style="padding:2px 0 14px 0;font:400 14px/1.5 ${FONT};color:${MUTED}"><b style="color:${INK}">${esc(t)}.</b> ${esc(d)}</td></tr>`,
+    )
+    .join("");
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(subject)}</title>
+<style>@media (max-width:520px){.tile{display:block!important;width:100%!important}.tile div{min-height:0!important}.pad{padding-left:20px!important;padding-right:20px!important}}</style></head>
+<body style="margin:0;padding:0;background:#eceef5">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eceef5">Your egodash login and a link to set your password.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#eceef5" style="background:#eceef5"><tr><td align="center" style="padding:28px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px">
+${preview ? `<tr><td style="padding:0 0 10px 0;font:600 12px/1.4 ${FONT};color:#5b6178;text-align:center">Preview with sample details. No account was made, and the button only opens egodash.</td></tr>` : ""}
+<tr><td class="pad" bgcolor="${INK}" style="background:${INK};background-image:linear-gradient(135deg,#0b1020 0%,#1a1650 58%,#3a1f86 100%);border-radius:18px 18px 0 0;padding:30px 34px 34px 34px">
+<p style="font:800 12px/1 ${FONT};letter-spacing:.34em;color:#b3a6ff;margin:0">EGODASH</p>
+<p style="font:800 28px/1.2 ${FONT};color:#ffffff;margin:22px 0 0 0">Welcome to egodash, ${esc(name)}.</p>
+<p style="font:400 15px/1.55 ${FONT};color:#c8cae0;margin:10px 0 0 0">You have an account with ${esc(roleLabel)} access. Set your password to sign in.</p>
+</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:26px 28px 8px 28px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>${loginTile}${roleTile}</tr></table>
+</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:18px 34px 6px 34px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 8px 0"><tr><td bgcolor="${ACCENT}" style="border-radius:10px;background:${ACCENT};background-image:linear-gradient(135deg,#8b6dff,#5b3df5)">
+<a href="${esc(setup.url)}" style="display:inline-block;padding:14px 26px;font:700 15px/1 ${FONT};color:#ffffff;text-decoration:none;border-radius:10px">Set my password &rarr;</a></td></tr></table>
+<p style="font:400 12px/1.5 ${FONT};color:${MUTED};margin:0">One-time link, valid until ${esc(exp)}.</p>
+</td></tr>
+<tr><td class="pad" bgcolor="#ffffff" style="background:#ffffff;padding:24px 34px 22px 34px">
+<div style="border-top:1px solid #eceef5;padding-top:22px"><p style="font:800 18px/1.3 ${FONT};color:${INK};margin:0 0 16px 0">Your first steps</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${stepRows}</table></div>
+<a href="${esc(dashboardUrl)}" style="display:inline-block;margin:4px 0 0 0;padding:10px 16px;border:1px solid #d9dcea;border-radius:999px;font:600 13px/1 ${FONT};color:${INK};text-decoration:none">Open egodash &rarr;</a>
+</td></tr>
+<tr><td class="pad" bgcolor="#f6f7fb" style="background:#f6f7fb;border-radius:0 0 18px 18px;padding:18px 34px 22px 34px;font:400 12px/1.6 ${FONT};color:#7a7f95">
+${esc(help)}<br>Link expired? Ask for a new one.<br><span style="color:#a3a7bb">egodash &middot; AIThoth</span>
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+  return { subject, text, html };
+}
+
 /** A welcome-log entry: who emailed whom and when. Never the code or the link. */
 export function applyWelcomeLog(doc, entry) {
   const sent = [...(doc.sent || []), entry];
@@ -1746,6 +1853,7 @@ export function applyWelcomeLog(doc, entry) {
 export function welcomeSummary(doc) {
   const out = {};
   for (const e of doc.sent || []) {
+    if (!e.operatorId) continue;               // an account email (Accounts tab), not a staff welcome
     const s = (out[e.operatorId] ||= { last: null, sent: 0 });
     s.last = e;
     if (e.ok) s.sent++;
@@ -1937,6 +2045,36 @@ async function welcomePerson(env, who, op, registry, opts) {
     } catch (e) {
       out.email.logError = failed(e).error;
     }
+  }
+  return out;
+}
+
+/**
+ * Email an account its login and setup link (Accounts tab: "Email them their
+ * login"). Reports its own outcome; the setup link stays valid either way, and
+ * the welcome log records who emailed whom (never the link).
+ */
+async function emailAccountWelcome(env, { id, name, role, projects, login, code, exp, actor, senderLogin }) {
+  const at = new Date().toISOString();
+  if (!EMAIL_RE.test(login)) {
+    return { ok: false, to: null, at, error: "this account signs in with a staff ID, not an email address: use Staff > Give egodash access" };
+  }
+  const replyTo = EMAIL_RE.test(senderLogin) ? senderLogin : EMAIL_RE.test(actor) ? actor : null;
+  const dashboardUrl = dashboardBase(env);
+  const message = accountWelcomeEmail({ name, login, role, projects, dashboardUrl, replyTo, setup: { url: setupUrl(dashboardUrl, login, code), exp, login } });
+  let out;
+  try {
+    const sent = await sendEmail(env, { to: login, replyTo, ...message });
+    out = { ok: true, to: login, messageId: sent.messageId, at };
+  } catch (e) {
+    out = { ...failed(e), to: login, at };
+  }
+  try {
+    const entry = { accountId: id, role, to: login, by: actor, at, kind: "account", parts: ["setupLink"], ok: !!out.ok,
+      ...(out.ok ? { messageId: out.messageId } : { error: out.error }) };
+    await casWelcome(env, (doc) => applyWelcomeLog(doc, entry));
+  } catch (e) {
+    out.logError = failed(e).error;
   }
   return out;
 }
@@ -2512,6 +2650,9 @@ export default {
         requireRole(who, ["dev", "lead"]);
         const id = decodeURIComponent(am[1]);
         if (am[2]) {
+          // {"sendEmail": true}: also email the person their login and the setup link.
+          const opts = await request.json().catch(() => null);
+          const wantEmail = !!(opts && opts.sendEmail === true);
           const code = randomHex(32);
           const result = await casAccounts(env, async (doc) => {
             const a = doc.accounts[id];
@@ -2520,10 +2661,13 @@ export default {
             const next = structuredClone(doc);
             const exp = new Date(Date.now() + INVITE_TTL_SECONDS * 1000).toISOString();
             next.accounts[id].invite = { hash: await sha256Hex(code), salt: randomHex(16), exp, by: actor, at: new Date().toISOString() };
-            return { next, result: { login: a.login, exp } };
+            return { next, result: { login: a.login, exp, name: a.name, role: a.role, projects: a.projects || [], senderLogin: doc.accounts[actor]?.login || "" } };
           });
-          // The code is returned once and stored only as a hash.
-          return json({ ok: true, ...result, code }, 200, cors);
+          const { name, role, projects, senderLogin, ...pub } = result;
+          let email;
+          if (wantEmail) email = await emailAccountWelcome(env, { id, name, role, projects, login: pub.login, code, exp: pub.exp, actor, senderLogin });
+          // The code is returned once and stored only as a hash; the email holds the link, never a log.
+          return json({ ok: true, ...pub, code, ...(email ? { email } : {}) }, 200, cors);
         }
         const raw = await request.text();
         if (raw.length > MAX_BODY_BYTES) return json({ error: "body too large" }, 413, cors);
