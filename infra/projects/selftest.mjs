@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -343,6 +343,31 @@ if (process.env.LIVE_DELETE === "1" && process.env.RAW_BUCKET) {
     "a second relabel keeps the original label and clears what the new task does not set");
   const client = viewIndex({ clips: [once] }, null, false);
   check(!("relabel" in client.clips[0]) && client.clips[0].task_name === "Prepare a salad", "a client sees the new task, not the note");
+}
+
+// ---- site relabel ----
+{
+  const e = {
+    clip_id: "R02-20261205T010000Z", task_name: "Wash dishes", qa: { site: "Beijing", operator: "Ana" }, source: "card", verdict: "fail", checks_passed: false,
+    checks: [{ id: "duration", ok: true, status: "pass" }, { id: "site_location", ok: false, status: "fail", value: "Beijing", limit: "Malaysia" }],
+  };
+  const my = siteRelabelEntry(e, "Malaysia", ["Malaysia"], "boris", "t1");
+  check(my.qa.site === "Malaysia" && my.qa.operator === "Ana" && my.site_relabel.from === "Beijing" && my.site_relabel.by === "boris", "a site relabel changes the site and notes from what, by whom");
+  check(my.checks[1].status === "pass" && my.checks[1].ok === true && my.checks[1].value === "Malaysia" && my.verdict === "ok" && my.checks_passed, "the site check passes and a take failed only on its site is accepted");
+  const other = siteRelabelEntry({ ...e, checks: [{ id: "duration", ok: false, status: "fail" }, e.checks[1]] }, "Malaysia", ["Malaysia"], "boris", "t1");
+  check(other.verdict === "fail" && !other.checks_passed, "a take with another failure stays failed");
+  const back = siteRelabelEntry(my, "Beijing", ["Malaysia"], "jay", "t2");
+  check(back.site_relabel.from === "Beijing" && back.checks[1].status === "fail" && back.verdict === "fail", "relabelling again keeps the original and can fail the check");
+  const legacy = siteRelabelEntry({ clip_id: "x", qa: { site: "Beijing" } }, "Malaysia", [], "boris", "t1");
+  check(legacy.qa.site === "Malaysia" && !("checks" in legacy), "an entry without checks just gets the site");
+  const fresh = cardEntry("zz", { takeId: "R02-20261205T010000Z", rawPrefix: "p/zz/2026-12-05/R02-20261205T010000Z/", site: "Beijing", verdict: "fail",
+    checks: [{ id: "site_location", status: "fail", value: "Beijing", limit: "Malaysia" }], operator: { name: "Ana" } }, "etag9");
+  const kept = mergeCards({ clips: [{ ...my, card_etag: "old" }] }, [fresh]);
+  check(kept.clips[0].qa.site === "Malaysia" && kept.clips[0].checks[0].status === "pass" && kept.clips[0].site_relabel.from === "Beijing" && kept.clips[0].card_etag === "etag9",
+    "a newer card keeps the site correction");
+  const pub = viewIndex({ clips: [{ clip_id: "pub", source: "wirestock", qa: { site: "Malaysia" }, site_relabel: { site: "Malaysia", from: "Beijing" } }] }, null, false);
+  check(pub.clips.length === 1 && !("site_relabel" in pub.clips[0]) && !("qa" in pub.clips[0]), "a client never sees the site correction note");
+  check(COLLECTION_SITES.includes("Malaysia") && COLLECTION_SITES.length === 5, "the collection sites");
 }
 
 {

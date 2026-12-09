@@ -11,6 +11,7 @@ import {
   ImageOff,
   KeyRound,
   Loader2,
+  MapPin,
   Play,
   RefreshCw,
   Search,
@@ -31,6 +32,7 @@ import {
   hasProjectsSession,
   projectFileUrl,
   relabelProjectItem,
+  relabelProjectSites,
   signInProjects,
   type ProjectCheck,
   type ProjectClip,
@@ -40,7 +42,7 @@ import {
   type SampleSession,
 } from "../lib/projectsApi";
 import { formatBytes, formatDateTime, formatDuration, formatHours } from "../lib/session";
-import { describeRules } from "../lib/registry";
+import { COLLECTION_SITES, describeRules } from "../lib/registry";
 import { badgeRank, fileBadge } from "../lib/projectFiles";
 import { ProjectDownloadModal } from "./ProjectDownloadModal";
 import { QaBadge, QaChecklist, QaStrip, checkLabel } from "./QaChecklist";
@@ -74,6 +76,7 @@ export type Item = {
   files: ProjectFile[];
   sample: boolean;
   relabel?: ProjectClip["relabel"];
+  siteRelabel?: ProjectClip["site_relabel"];
   qa?: ProjectClip["qa"];
   /** Station takes (take.json): still uploading, and the worst check. */
   upload?: ProjectClip["upload"];
@@ -103,6 +106,7 @@ function fromClip(c: ProjectClip): Item {
     files: c.files,
     sample: false,
     relabel: c.relabel,
+    siteRelabel: c.site_relabel,
     qa: c.qa,
     upload: c.upload,
     verdict: c.verdict,
@@ -370,6 +374,7 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
   }, [shown]);
 
   const picked = useMemo(() => items.filter((i) => selected.has(i.id)), [items, selected]);
+  const [showSite, setShowSite] = useState(false);
   const allShownSelected = shown.length > 0 && shown.every((i) => selected.has(i.id));
 
   if (!PROJECTS_CONFIGURED) {
@@ -442,6 +447,17 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
                 {picked.length || shown.length}
               </span>
             </button>
+            {doc.admin && !asClient && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowSite(true)}
+                disabled={!(picked.length || shown.length)}
+                title={picked.length ? "Correct the site of the selected recordings" : "Correct the site of every recording shown"}
+              >
+                <MapPin size={13} /> Set site
+              </button>
+            )}
             {canSeeClientView && (
               <button
                 type="button"
@@ -635,7 +651,111 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
           onClose={() => setShowDownload(false)}
         />
       )}
+
+      {showSite && doc && (
+        <SiteRelabelModal
+          project={project}
+          items={(picked.length ? picked : shown).filter((i) => !i.sample)}
+          scope={picked.length ? "selected" : "shown"}
+          onDone={(entries) => {
+            for (const e of entries) replaceClip(e);
+          }}
+          onClose={() => setShowSite(false)}
+        />
+      )}
     </div>
+  );
+}
+
+/** Admins: set the site of many recordings at once (the station's site menu was wrong). */
+function SiteRelabelModal({
+  project,
+  items,
+  scope,
+  onDone,
+  onClose,
+}: {
+  project: string;
+  items: Item[];
+  scope: "selected" | "shown";
+  onDone: (entries: ProjectClip[]) => void;
+  onClose: () => void;
+}) {
+  const [site, setSite] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<number | null>(null);
+  const now = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const i of items) {
+      const s = i.qa?.site || "no site";
+      n.set(s, (n.get(s) ?? 0) + 1);
+    }
+    return [...n.entries()].sort((a, b) => b[1] - a[1]);
+  }, [items]);
+  const toChange = site ? items.filter((i) => (i.qa?.site || "") !== site).length : 0;
+  const apply = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      let changed = 0;
+      const ids = items.map((i) => i.id);
+      for (let k = 0; k < ids.length; k += 500) {
+        const r = await relabelProjectSites(project, ids.slice(k, k + 500), site);
+        onDone(r.entries);
+        changed += r.changed;
+      }
+      setResult(changed);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="Set site" subtitle={`${items.length} recording${items.length === 1 ? "" : "s"} ${scope}`} icon={MapPin} onClose={busy ? () => {} : onClose} width="max-w-lg">
+      <div className="flex flex-col gap-3 px-5 py-4 text-[0.8rem] text-text-muted">
+        <p>
+          Now: {now.map(([s, n]) => `${n} ${s}`).join(" · ")}
+        </p>
+        <label className="flex flex-col gap-1">
+          <span>Where these were recorded</span>
+          <select className="input-base" value={site} onChange={(e) => setSite(e.target.value)} disabled={busy || result !== null} autoFocus>
+            <option value="">Choose a site…</option>
+            {COLLECTION_SITES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="text-[0.72rem] text-text-dim">
+          The site check is judged again against the project's sites. Each recording keeps a note of the site it had and
+          who changed it; clients never see the note.
+        </p>
+        {error && (
+          <div className="flex items-center gap-2 rounded-md border border-err/30 bg-err/10 px-3 py-2 text-err">
+            <AlertCircle size={14} /> {error}
+          </div>
+        )}
+        {result !== null && (
+          <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-300">
+            {result} recording{result === 1 ? "" : "s"} now say {site}.
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
+            {result !== null ? "Close" : "Cancel"}
+          </button>
+          {result === null && (
+            <button type="button" className="btn-accent" onClick={() => void apply()} disabled={!site || !toChange || busy}>
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <MapPin size={14} />}
+              {site ? ` Set ${toChange} to ${site}` : " Set site"}
+            </button>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -970,7 +1090,7 @@ const ItemCard = memo(function ItemCard({
             <QaStrip checks={item.checks} durationSec={item.durationSec} />
             {item.qa && (item.qa.site || item.qa.operator || item.qa.stopped_by) && (
               <div className="text-[0.66rem] text-text-dim">
-                {item.qa.site && <>Site {item.qa.site}</>}
+                {item.qa.site && <>Site {item.qa.site}{item.siteRelabel?.from && item.siteRelabel.from !== item.qa.site ? ` (was ${item.siteRelabel.from})` : ""}</>}
                 {item.qa.site && item.qa.operator && " · "}
                 {item.qa.operator && <>operator {item.qa.operator}</>}
                 {item.qa.stopped_by && <>{(item.qa.site || item.qa.operator) && " · "}stopped by {stoppedByText(item.qa.stopped_by)}</>}
