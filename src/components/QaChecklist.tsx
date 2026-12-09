@@ -123,8 +123,30 @@ function worst(checks: ProjectCheck[] | undefined, ids: string[]): { tone: Tone;
   return { tone: failed ? "bad" : found.every((c) => c.ok === true) ? "ok" : "none", value: nums.length ? Math.max(...nums) : null, limit: found[0].limit };
 }
 
-/** The measurements people look at first, always visible on the card. */
-export function QaStrip({ checks, durationSec }: { checks: ProjectCheck[] | undefined; durationSec: number | null }) {
+/**
+ * A gap check's value in ms. Station take cards store ms ("<= 500 ms"); the QA feed
+ * and older index entries store seconds ("<= 0.5 s").
+ */
+function gapValueMs(value: number, limit?: string): number {
+  return /\bms\b/.test(limit ?? "") ? value : value * 1000;
+}
+
+function fmtGapMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+}
+
+/**
+ * The IMU check's value as a share of the expected rate, in %. Station take cards
+ * store a percentage (99.75); the QA feed stores a fraction (0.9975).
+ */
+function imuPct(value: number): number {
+  return value <= 1.5 ? value * 100 : value;
+}
+
+/** The measurements people look at first, always visible on the card. With the
+ * delivered-video measurement (shown above the strip) its drop and gap figures
+ * are not repeated here. */
+export function QaStrip({ checks, durationSec, hasVideoCheck = false }: { checks: ProjectCheck[] | undefined; durationSec: number | null; hasVideoCheck?: boolean }) {
   if (!checks?.length) return null;
   const drops = worst(checks, ["dropped_frames_left", "dropped_frames_right"]);
   const gap = worst(checks, ["longest_gap_left", "longest_gap_right"]);
@@ -135,9 +157,15 @@ export function QaStrip({ checks, durationSec }: { checks: ProjectCheck[] | unde
   const dark = worst(checks, ["dark_footage"]);
   const imu = worst(checks, ["imu_samples"]);
   const steady = worst(checks, ["camera_stability"]);
+  const imuRate = Number(/of\s+(\d+(?:\.\d+)?)\s*Hz/i.exec(imu.limit ?? "")?.[1] ?? 200);
+  const imuP = imu.value == null ? null : imuPct(imu.value);
   const chips: { label: string; value: string; tone: Tone; title: string }[] = [
-    { label: "Drops", value: drops.value == null ? "?" : `${drops.value.toFixed(2)}%`, tone: drops.tone, title: `Worst eye, ${drops.limit ?? "<= 0.5 %"}` },
-    { label: "Freeze", value: gap.value == null ? "?" : `${gap.value.toFixed(2)}s`, tone: gap.tone, title: `Longest gap, worst eye, ${gap.limit ?? "<= 0.5 s"}` },
+    ...(hasVideoCheck ? [] : [
+      { label: "Drops", value: drops.value == null ? "?" : `${drops.value.toFixed(2)}%`, tone: drops.tone,
+        title: `Frames missing from the worse eye's video, ${drops.limit ?? "<= 0.5 %"}` },
+      { label: "Longest gap", value: gap.value == null ? "?" : fmtGapMs(gapValueMs(gap.value, gap.limit)), tone: gap.tone,
+        title: `Longest time without a new frame beyond one frame (17 ms at 60 fps), worse eye; limit ${gap.limit ?? "<= 0.5 s"}` },
+    ]),
     {
       label: "Length",
       value: durationSec == null ? "?" : `${Math.floor(durationSec / 60)}:${String(Math.round(durationSec % 60)).padStart(2, "0")}`,
@@ -146,14 +174,22 @@ export function QaStrip({ checks, durationSec }: { checks: ProjectCheck[] | unde
     },
     {
       label: "Light",
-      value: mean.value == null ? "?" : String(Math.round(mean.value)),
+      value: mean.value == null ? "?" : `${Math.round(mean.value)}/255`,
       tone: light.tone,
       title:
-        `Brightness, hands-weighted, ${mean.limit ?? "40-225 of 255"}` +
-        (dark.value == null ? "" : `; ${Math.round(dark.value)} % of the take too dark (${dark.limit ?? "<= 10 %"})`),
+        `Average brightness of the video, weighted to where the hands are, on a 0-255 scale (0 black, 255 white); ` +
+        `the project accepts ${mean.limit ?? "40-225"}` +
+        (dark.value == null ? "" : `. ${Math.round(dark.value)} % of the take too dark (${dark.limit ?? "<= 10 %"})`),
     },
-    { label: "IMU", value: imu.value == null ? "?" : `${Math.round(imu.value * 100)}%`, tone: imu.tone, title: imu.limit ?? ">= 90 % of 200 Hz" },
-    { label: "Steady", value: steady.value == null ? "?" : `${steady.value.toFixed(1)}%`, tone: steady.tone, title: `Frames with fast head motion, ${steady.limit ?? "<= 15 %"}` },
+    {
+      label: "IMU",
+      value: imuP == null ? "?" : `${((imuP / 100) * imuRate).toFixed(imuP >= 99.95 ? 0 : 1)} Hz`,
+      tone: imu.tone,
+      title: imuP == null ? (imu.limit ?? ">= 90 % of 200 Hz")
+        : `Motion sensor samples: ${imuP.toFixed(1)} % of the ${imuRate} Hz expected; the project needs ${imu.limit ?? ">= 90 % of 200 Hz"}`,
+    },
+    { label: "Fast turns", value: steady.value == null ? "?" : `${steady.value.toFixed(1)}%`, tone: steady.tone,
+      title: `Share of the take with fast head rotation (over 150 deg/s); ${steady.limit ?? "<= 15 %"}` },
   ].filter((c) => c.tone !== "none" || c.value !== "?");
   return (
     <div className="grid grid-cols-3 gap-1">

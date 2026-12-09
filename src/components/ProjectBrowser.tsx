@@ -982,7 +982,7 @@ const ItemCard = memo(function ItemCard({
           {doc.admin && <ReviewChips flagKey={flagKey} />}
         </div>
         {(!item.sample || !!item.fps) && (
-          <div className="absolute right-2 top-2">
+          <div className="absolute bottom-2 left-2">
             <span className="rounded-md border border-white/15 bg-black/55 px-1.5 py-0.5 font-mono text-[0.6rem] text-white/90 backdrop-blur">
               {item.sample
                 ? `${String(item.fps)} fps`
@@ -1101,7 +1101,7 @@ const ItemCard = memo(function ItemCard({
                 </div>
               </details>
             )}
-            <QaStrip checks={item.checks} durationSec={item.durationSec} />
+            <QaStrip checks={item.checks} durationSec={item.durationSec} hasVideoCheck={!!item.integrity} />
             {item.qa && (item.qa.site || item.qa.operator || item.qa.stopped_by) && (
               <div className="text-[0.66rem] text-text-dim">
                 {item.qa.site && <>Site {item.qa.site}{item.siteRelabel?.from && item.siteRelabel.from !== item.qa.site ? ` (was ${item.siteRelabel.from})` : ""}</>}
