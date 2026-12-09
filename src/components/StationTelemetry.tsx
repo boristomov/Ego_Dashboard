@@ -1,7 +1,7 @@
 /**
  * Power over the day and frame gaps per take, from each station's daily
- * telemetry document (see lib/telemetry.ts). Lives under the station tiles on
- * the Stations page.
+ * telemetry document (see lib/telemetry.ts). Shown inside each station's box on
+ * the Stations page; the page fetches it once (useStationTelemetry).
  */
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Activity, ChevronDown, ChevronRight, Loader2, Zap } from "lucide-react";
@@ -228,7 +228,9 @@ function Lifts({ takes }: { takes: TelemetryTake[] }) {
   );
 }
 
-export function StationTelemetry({ names }: { names: Record<string, string> }) {
+/** Telemetry for every station, fetched once for the Stations page and handed to
+ *  each station's box (newest day first per station). */
+export function useStationTelemetry() {
   const [days, setDays] = useState(1);
   const [data, setData] = useState<TelemetryResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -261,15 +263,25 @@ export function StationTelemetry({ names }: { names: Record<string, string> }) {
       }
     }
     for (const list of m.values()) list.sort((a, b) => b.date.localeCompare(a.date));
-    return [...m.entries()].sort((a, b) => (names[a[0]] || a[1][0].stationName).localeCompare(names[b[0]] || b[1][0].stationName));
-  }, [data, names]);
+    return m;
+  }, [data]);
 
+  return { days, setDays, loading, error, byStation };
+}
+
+export type StationTelemetryState = ReturnType<typeof useStationTelemetry>;
+
+/** One station's power over the day, frame gaps by take and the gap/no-gap comparison. */
+export function StationPowerPanel({ stationId, telemetry }: { stationId: string; telemetry: StationTelemetryState }) {
+  const { days, setDays, loading, error, byStation } = telemetry;
+  const docs = byStation.get(stationId) || [];
+  const takes = docs.flatMap((d) => d.takes).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return (
-    <section className="flex flex-col gap-3 rounded-xl border border-border bg-panel p-4">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
-          <Zap size={16} className="text-accent-cyan" /> Power and frame gaps
-        </h2>
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-text-muted">
+          <Zap size={14} className="text-accent-cyan" /> Power and frame gaps
+        </h3>
         <div className="flex gap-1">
           {[1, 7].map((d) => (
             <button key={d} type="button" onClick={() => setDays(d)}
@@ -281,21 +293,17 @@ export function StationTelemetry({ names }: { names: Record<string, string> }) {
       </div>
       {loading && <p className="flex items-center gap-2 text-xs text-text-muted"><Loader2 size={13} className="animate-spin" /> Loading telemetry…</p>}
       {!loading && error && <p className="text-xs text-text-muted">{error}</p>}
-      {!loading && !error && byStation.length === 0 && (
-        <p className="text-xs text-text-muted">No station has sent telemetry for this range yet.</p>
+      {!loading && !error && docs.length === 0 && (
+        <p className="text-xs text-text-muted">This station has sent no telemetry for this range yet.</p>
       )}
-      {byStation.map(([id, docs]) => {
-        const takes = docs.flatMap((d) => d.takes).sort((a, b) => String(b.at).localeCompare(String(a.at)));
-        return (
-          <div key={id} className="flex flex-col gap-3 border-t border-border pt-3 first:border-t-0 first:pt-0">
-            <h3 className="text-sm font-medium">{names[id] || docs[0].stationName || id}</h3>
-            <StationPower docs={docs} />
-            <h4 className="flex items-center gap-1 text-xs font-medium text-text-muted"><Activity size={12} /> Frame gaps by take</h4>
-            <GapTakes takes={takes} />
-            <Lifts takes={takes} />
-          </div>
-        );
-      })}
-    </section>
+      {!loading && !error && docs.length > 0 && (
+        <>
+          <StationPower docs={docs} />
+          <h4 className="flex items-center gap-1 text-xs font-medium text-text-muted"><Activity size={12} /> Frame gaps by take</h4>
+          <GapTakes takes={takes} />
+          <Lifts takes={takes} />
+        </>
+      )}
+    </div>
   );
 }

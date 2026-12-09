@@ -352,6 +352,64 @@ export type StationAudio = {
   lastTake?: { take: string; ok: boolean; error?: string | null } | null;
 };
 
+/** The operator device's (LattePanda) last minute, from the recorder's perf peer. */
+export type StationOperatorLoad = {
+  seconds?: number;
+  cpuAvg?: number | null;
+  cpuCoreP95?: number | null;
+  gpuP95?: number | null;
+  gpuMHz?: number | null;
+  /** Video encoder engine (eye H.264), p95 % busy. */
+  encoderP95?: number | null;
+  /** The operator screen's browser CPU, % of one core. */
+  uiCpu?: number | null;
+  /** Hand checks the screen made per second (target ~20). */
+  handHz?: number | null;
+  /** "ZED" = hands from the recorder's GPU; otherwise the screen's own model. */
+  handSrc?: string | null;
+  tempMax?: number | null;
+  powerW?: number | null;
+  memAvailMB?: number | null;
+  recording?: boolean;
+  ageS?: number | null;
+};
+
+/** The recorder box's (Jetson) load over the last minute, and its day so far. */
+export type StationPerf = {
+  seconds?: number;
+  cpuAvg?: number | null;
+  cpuCoreP95?: number | null;
+  gpuP95?: number | null;
+  emcP95?: number | null;
+  tempMax?: number | null;
+  throttled?: boolean | null;
+  diskWMBs?: number | null;
+  memAvailMB?: number | null;
+  ioStallMs?: number | null;
+  powerW?: Record<string, number> | null;
+  operator?: StationOperatorLoad | null;
+  today?: {
+    recorderWh?: number | null;
+    operatorWh?: number | null;
+    totalWh?: number | null;
+    recordedH?: number | null;
+    whPerRecordedH?: number | null;
+    measuredMin?: number | null;
+  } | null;
+};
+
+/** GPU hand tracking on the recorder box (feeds the screen's guardrail and gesture). */
+export type StationHands = {
+  state?: string | null;
+  error?: string | null;
+  maxHz?: number | null;
+  processed?: number | null;
+  msAvg?: number | null;
+  msMax?: number | null;
+  errors?: number | null;
+  lastAgeMs?: number | null;
+};
+
 export type StationHeartbeat = {
   schemaVersion: number;
   stationId: string;
@@ -381,6 +439,10 @@ export type StationHeartbeat = {
   audio?: StationAudio | null;
   /** Absent on recorders that predate verified eviction. */
   storage?: StationStorage | null;
+  /** Absent on recorders that predate the perf sampler; perf.operator from 9 Dec 2026. */
+  perf?: StationPerf | null;
+  /** Absent on recorders without GPU hand tracking. */
+  hands?: StationHands | null;
 };
 
 export type StationsSnapshot = {

@@ -36,9 +36,12 @@ import {
   WifiOff,
   WifiZero,
   Zap,
+  Cpu,
+  Gauge,
+  Hand,
 } from "lucide-react";
 import { BarRows, BatteryMeter, Donut } from "../components/StationCharts";
-import { StationTelemetry } from "../components/StationTelemetry";
+import { StationPowerPanel, useStationTelemetry, type StationTelemetryState } from "../components/StationTelemetry";
 import { useRegistryAuth } from "../components/admin/RegistryAuthBar";
 import { useRegistry } from "../hooks/useRegistry";
 import { useStations } from "../hooks/useStations";
@@ -86,6 +89,8 @@ const SNAPSHOT_OLD_MS = 10 * 60 * 1000;
 
 export function StationsPage() {
   const { snapshot, stations, error, loading, live, referenceMs, dataAgeMs } = useStations();
+  // Power and frame-gap telemetry for every station, shown inside each station's box.
+  const telemetry = useStationTelemetry();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const { registry, reload: reloadRegistry } = useRegistry();
   const { canEdit } = useRegistryAuth();
@@ -196,11 +201,10 @@ export function StationsPage() {
             open={expanded.has(s.stationId)}
             onToggle={() => toggle(s.stationId)}
             settings={settings}
+            telemetry={telemetry}
           />
         ))}
       </div>
-
-      <StationTelemetry names={Object.fromEntries(stations.map((s) => [s.stationId, stationLabel(s)]))} />
     </div>
   );
 }
@@ -235,6 +239,7 @@ function StationTile({
   open,
   onToggle,
   settings,
+  telemetry,
 }: {
   station: StationHeartbeat;
   referenceMs: number;
@@ -242,6 +247,7 @@ function StationTile({
   open: boolean;
   onToggle: () => void;
   settings: StationSettingsCtl;
+  telemetry: StationTelemetryState;
 }) {
   const status = stationStatus(station, referenceMs);
   const recording = isRecording(station, referenceMs);
@@ -317,6 +323,8 @@ function StationTile({
           </div>
         </div>
 
+        <LoadStrip station={station} offline={status === "offline"} />
+
         <NetworkStrip station={station} />
 
         {reasons.length > 0 && (
@@ -339,7 +347,9 @@ function StationTile({
         </div>
       </button>
 
-      {open && <StationDetail station={station} status={status} referenceMs={referenceMs} settings={settings} />}
+      {open && (
+        <StationDetail station={station} status={status} referenceMs={referenceMs} settings={settings} telemetry={telemetry} />
+      )}
     </article>
   );
 }
@@ -586,11 +596,13 @@ function StationDetail({
   status,
   referenceMs,
   settings,
+  telemetry,
 }: {
   station: StationHeartbeat;
   status: StationStatus;
   referenceMs: number;
   settings: StationSettingsCtl;
+  telemetry: StationTelemetryState;
 }) {
   const cam = station.camera;
   const lib = station.library;
@@ -613,6 +625,9 @@ function StationDetail({
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="flex flex-col gap-4">
+          <Collapsible title="Load · last minute" icon={<Gauge size={13} />} defaultOpen>
+            <LoadDetail station={station} />
+          </Collapsible>
           <div className="grid grid-cols-2 gap-2">
             <Vital
               icon={<Activity size={13} />}
@@ -728,6 +743,10 @@ function StationDetail({
             </div>
           </Collapsible>
         </div>
+      </div>
+
+      <div className="rounded-lg border border-border bg-input/40 p-3">
+        <StationPowerPanel stationId={station.stationId} telemetry={telemetry} />
       </div>
     </div>
   );
@@ -1431,6 +1450,171 @@ function QualityPill({ count, total }: { count: number; total: number }) {
     <span className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok/10 px-2 py-1 text-emerald-300">
       <CheckCircle2 size={13} /> {pct}% clean
     </span>
+  );
+}
+
+// ---------------- Load (last minute) ----------------
+
+type LoadTone = "ok" | "warn" | "err" | "dim";
+const LOAD_FILL: Record<LoadTone, string> = { ok: "bg-ok", warn: "bg-warn", err: "bg-err", dim: "bg-text-dim" };
+const LOAD_TEXT: Record<LoadTone, string> = { ok: "text-text", warn: "text-amber-300", err: "text-red-300", dim: "text-text-dim" };
+const LOAD_WORD: Record<LoadTone, string> = { ok: "", warn: "high", err: "saturated", dim: "" };
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+function utilTone(pct: number | null): LoadTone {
+  if (pct === null) return "dim";
+  return pct >= 90 ? "err" : pct >= 70 ? "warn" : "ok";
+}
+
+function tempTone(c: number | null, warnAt: number, errAt: number): LoadTone {
+  if (c === null) return "dim";
+  return c >= errAt ? "err" : c >= warnAt ? "warn" : "ok";
+}
+
+/** A thin bar for one utilisation figure, with its number beside it. */
+function Meter({ label, pct, title }: { label: string; pct: number | null; title?: string }) {
+  const tone = utilTone(pct);
+  return (
+    <div className="flex min-w-0 items-center gap-1.5" title={title}>
+      <span className="w-8 flex-shrink-0 text-[11px] text-text-muted">{label}</span>
+      <div className="h-1.5 min-w-[2.5rem] flex-1 overflow-hidden rounded-full bg-input" aria-hidden>
+        {pct !== null && <div className={`h-full rounded-full ${LOAD_FILL[tone]}`} style={{ width: `${Math.min(100, Math.max(2, pct))}%` }} />}
+      </div>
+      <span className={`w-9 flex-shrink-0 text-right text-xs tabular-nums ${LOAD_TEXT[tone]}`}>
+        {pct === null ? "—" : `${Math.round(pct)}%`}
+      </span>
+    </div>
+  );
+}
+
+function TempText({ c, warnAt, errAt }: { c: number | null; warnAt: number; errAt: number }) {
+  const tone = tempTone(c, warnAt, errAt);
+  return (
+    <span className={`flex w-12 flex-shrink-0 items-center justify-end gap-0.5 text-xs tabular-nums ${LOAD_TEXT[tone]}`}>
+      <Thermometer size={11} className="text-text-dim" />
+      {c === null ? "—" : `${Math.round(c)}°C`}
+    </span>
+  );
+}
+
+/** Both machines' last minute in two rows: CPU and GPU meters, hottest sensor. */
+function LoadStrip({ station, offline }: { station: StationHeartbeat; offline: boolean }) {
+  const perf = station.perf;
+  const op = perf?.operator;
+  if (!perf && !op) return null;
+  const hands = station.hands;
+  const handsNote =
+    hands?.state === "running" && num(hands.msAvg) !== null
+      ? `hands ${Math.round(hands.msAvg!)} ms${num(op?.handHz) !== null ? ` · ${op!.handHz!.toFixed(0)}/s on screen` : ""}`
+      : "";
+  return (
+    <div className={`flex flex-col gap-1 rounded-lg border border-border bg-input/40 px-3 py-2 ${offline ? "opacity-60" : ""}`}>
+      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+        <span className="flex items-center gap-1"><Gauge size={12} /> Load · last minute{offline ? " (last report)" : ""}</span>
+        {handsNote && <span className="truncate font-normal normal-case tracking-normal text-text-dim">{handsNote}</span>}
+      </div>
+      <div className="grid grid-cols-[4.75rem_1fr_1fr_auto] items-center gap-x-2 gap-y-1">
+        <span className="truncate text-xs text-text-muted" title="Jetson recorder (ZED box)">Camera box</span>
+        <Meter label="CPU" pct={num(perf?.cpuAvg)} title={`Average over cores; busiest core p95 ${num(perf?.cpuCoreP95) ?? "—"}%`} />
+        <Meter label="GPU" pct={num(perf?.gpuP95)} title="GPU busy, 95th percentile of the last minute" />
+        <TempText c={num(perf?.tempMax)} warnAt={75} errAt={85} />
+        <span className="truncate text-xs text-text-muted" title="Operator device (LattePanda): screen, eye encoder, audio">Screen</span>
+        {op ? (
+          <>
+            <Meter label="CPU" pct={num(op.cpuAvg)} title={`Average over cores; busiest core p95 ${num(op.cpuCoreP95) ?? "—"}%`} />
+            <Meter label="GPU" pct={num(op.gpuP95)} title={`GPU busy p95 at ${num(op.gpuMHz) ?? "—"} MHz; video encoder p95 ${num(op.encoderP95) ?? "—"}%`} />
+            <TempText c={num(op.tempMax)} warnAt={80} errAt={90} />
+          </>
+        ) : (
+          <span className="col-span-3 text-xs text-text-dim">not reported by this recorder yet</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LoadRow({ label, value, tone = "ok", hint }: { label: React.ReactNode; value: string; tone?: LoadTone; hint?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2 text-sm" title={hint}>
+      <dt className="truncate text-text-muted">{label}</dt>
+      <dd className={`flex-shrink-0 tabular-nums ${LOAD_TEXT[tone]}`}>
+        {value}
+        {LOAD_WORD[tone] && <span className="ml-1 text-xs">({LOAD_WORD[tone]})</span>}
+      </dd>
+    </div>
+  );
+}
+
+const pct = (v: number | null | undefined) => (num(v) === null ? "—" : `${Math.round(v as number)}%`);
+const fixed = (v: number | null | undefined, d: number, unit: string) => (num(v) === null ? "—" : `${(v as number).toFixed(d)}${unit}`);
+
+/** Everything the two machines reported about their last minute, plus today's energy. */
+function LoadDetail({ station }: { station: StationHeartbeat }) {
+  const perf = station.perf;
+  const op = perf?.operator;
+  const hands = station.hands;
+  const today = perf?.today;
+  if (!perf) return <Empty>Not reported by this recorder</Empty>;
+  const vddIn = num(perf.powerW?.VDD_IN);
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <SectionLabel>
+          <span className="flex items-center gap-1"><Cpu size={12} /> Camera box (Jetson)</span>
+        </SectionLabel>
+        <dl className="mt-1 grid gap-y-0.5">
+          <LoadRow label="CPU, average · busiest core" value={`${pct(perf.cpuAvg)} · ${pct(perf.cpuCoreP95)}`} tone={utilTone(num(perf.cpuCoreP95))} />
+          <LoadRow label="GPU (p95)" value={pct(perf.gpuP95)} tone={utilTone(num(perf.gpuP95))} />
+          {num(perf.emcP95) !== null && <LoadRow label="Memory bus (p95)" value={pct(perf.emcP95)} tone={utilTone(num(perf.emcP95))} />}
+          <LoadRow label="Hottest sensor" value={fixed(perf.tempMax, 0, " °C")} tone={perf.throttled ? "err" : tempTone(num(perf.tempMax), 75, 85)}
+            hint={perf.throttled ? "The box is throttling its clocks" : undefined} />
+          <LoadRow label="Free memory" value={num(perf.memAvailMB) === null ? "—" : `${(perf.memAvailMB! / 1024).toFixed(1)} GB`}
+            tone={num(perf.memAvailMB) !== null && perf.memAvailMB! < 800 ? "warn" : "ok"} />
+          <LoadRow label="Disk writes · I/O stall" value={`${fixed(perf.diskWMBs, 0, " MB/s")} · ${fixed(perf.ioStallMs, 0, " ms")}`}
+            tone={(num(perf.ioStallMs) ?? 0) > 500 ? "warn" : "ok"} />
+          <LoadRow label="Power in" value={fixed(vddIn, 1, " W")} />
+          {hands && (
+            <LoadRow label="Hand tracking (GPU)"
+              value={hands.state === "running" ? `${fixed(hands.msAvg, 1, " ms")} avg · ${fixed(hands.msMax, 0, " ms")} max` : hands.state || "—"}
+              tone={hands.state !== "running" ? "dim" : (num(hands.errors) ?? 0) > 0 ? "warn" : "ok"}
+              hint={`${num(hands.maxHz) ?? "—"} Hz cap · ${num(hands.errors) ?? 0} errors${hands.error ? ` · ${hands.error}` : ""}`} />
+          )}
+        </dl>
+      </div>
+      <div>
+        <SectionLabel>
+          <span className="flex items-center gap-1"><Monitor size={12} /> Screen device (LattePanda)</span>
+        </SectionLabel>
+        {op ? (
+          <dl className="mt-1 grid gap-y-0.5">
+            <LoadRow label="CPU, average · busiest core" value={`${pct(op.cpuAvg)} · ${pct(op.cpuCoreP95)}`} tone={utilTone(num(op.cpuAvg))} />
+            <LoadRow label="GPU (p95) at clock" value={`${pct(op.gpuP95)} · ${fixed(op.gpuMHz, 0, " MHz")}`} tone={utilTone(num(op.gpuP95))} />
+            <LoadRow label="Eye video encoder (p95)" value={pct(op.encoderP95)} tone={utilTone(num(op.encoderP95))} />
+            <LoadRow label="Station screen (browser)" value={num(op.uiCpu) === null ? "—" : `${Math.round(op.uiCpu!)}% of a core`}
+              tone={(num(op.uiCpu) ?? 0) >= 150 ? "warn" : "ok"} />
+            <LoadRow label={<span className="flex items-center gap-1"><Hand size={12} /> Hand checks on screen</span>}
+              value={num(op.handHz) === null ? "—" : `${op.handHz!.toFixed(1)}/s${op.handSrc && op.handSrc !== "ZED" ? ` (own model, ${op.handSrc})` : ""}`}
+              tone={num(op.handHz) === null ? "dim" : op.handHz! < 10 ? "err" : op.handHz! < 15 ? "warn" : "ok"}
+              hint="How often the screen judged the hands (framing, hands-left check, gesture). Target ~20/s." />
+            <LoadRow label="Package temperature" value={fixed(op.tempMax, 0, " °C")} tone={tempTone(num(op.tempMax), 80, 90)} />
+            <LoadRow label="Power · free memory" value={`${fixed(op.powerW, 1, " W")} · ${num(op.memAvailMB) === null ? "—" : `${(op.memAvailMB! / 1024).toFixed(1)} GB`}`} />
+          </dl>
+        ) : (
+          <p className="mt-1 text-xs text-text-dim">Not reported yet: needs the recorder from 9 Dec 2026 or later.</p>
+        )}
+      </div>
+      {today && (
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-muted">
+          <span>Today: <span className="tabular-nums text-text">{fixed(today.totalWh, 0, " Wh")}</span></span>
+          <span>per recorded hour <span className="tabular-nums text-text">{fixed(today.whPerRecordedH, 0, " Wh")}</span></span>
+          <span>{fixed(today.recordedH, 2, " h")} recorded</span>
+        </div>
+      )}
+      <p className="text-[11px] text-text-dim">
+        Over the {perf.seconds ?? 60} s before the last heartbeat. Bars turn amber at 70% and red at 90%.
+      </p>
+    </div>
   );
 }
 
