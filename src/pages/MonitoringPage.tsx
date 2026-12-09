@@ -38,9 +38,11 @@ import {
   type MonitorAudio,
   type MonitorClip,
   type MonitorWindow,
+  type MonitorQuality,
   type Tone,
 } from "../lib/monitorApi";
 import { IntegrityPanel, IntegrityPills } from "../components/VideoIntegrityPanel";
+import { integrityIssue, integrityTone } from "../lib/videoIntegrity";
 import { formatDuration, relativeAge } from "../lib/stations";
 import { FeedbackDialog } from "../components/monitoring/FeedbackDialog";
 import { FeedbackPanel } from "../components/monitoring/FeedbackPanel";
@@ -382,7 +384,7 @@ function ClipTile({ clip, size, onOpen }: { clip: MonitorClip; size: Size; onOpe
           <span className="whitespace-nowrap rounded-md bg-black/60 px-2 py-0.5 text-base font-bold text-white">
             Station {clip.station ?? "?"}
           </span>
-          <StatusPill status={q.status} />
+          <StatusPill q={q} />
         </div>
         <div className="flex items-center gap-1.5">
           {clip.audioUrl && (
@@ -609,11 +611,21 @@ function Metric({ tone, label, value }: { tone: Tone; label: string; value: stri
   );
 }
 
-function StatusPill({ status }: { status: string }) {
-  const tone = statusTone(status);
-  const short = status.toUpperCase().startsWith("DEGRADED") ? "Degraded" : status === "OK" ? "OK" : status;
+/**
+ * The take's headline state. The delivered video comes first: a take the station
+ * called OK whose video is missing frames is not OK (station 2, 9 Dec: "OK" over a
+ * 1.28 s gap). Without the frames.csv measurement it is the station's own status.
+ */
+function StatusPill({ q }: { q: MonitorQuality }) {
+  const status = q.status;
+  const video = q.integrity ? integrityTone(q.integrity) : null;
+  const station = statusTone(status);
+  const tone: Tone = video === "bad" || station === "bad" ? "bad" : video === "warn" || station === "warn" ? "warn" : station;
+  const short = video === "bad" ? "Gaps in video" : video === "warn" ? "Frames missing"
+    : status.toUpperCase().startsWith("DEGRADED") ? "Degraded" : status === "OK" ? "OK" : status;
+  const title = q.integrity ? `${integrityIssue(q.integrity) || "Every frame in the delivered video"} · station: ${status}` : status;
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-semibold ${TONE[tone].chip}`} title={status}>
+    <span className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-semibold ${TONE[tone].chip}`} title={title}>
       <span className={`h-2 w-2 rounded-full ${TONE[tone].dot}`} /> {short}
     </span>
   );
@@ -645,7 +657,7 @@ function ClipDetail({ clip, onClose, onFeedback }: { clip: MonitorClip; onClose:
         <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
           <div className="flex items-center gap-3">
             <span className="text-lg font-bold">Station {clip.station ?? "?"}</span>
-            <StatusPill status={q.status} />
+            <StatusPill q={q} />
             <span className="text-sm text-text-muted">
               {recorded.toLocaleString()} · {relativeAge(recorded.getTime())}
             </span>
