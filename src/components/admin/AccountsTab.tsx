@@ -5,11 +5,12 @@
 // password, gets a one-time setup link: the person sets their own password.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, Link2, Loader2, Plus, UserCog } from "lucide-react";
+import { Check, Copy, Link2, Loader2, Mail, Plus, UserCog } from "lucide-react";
 import type { Registry } from "../../lib/registry";
 import {
   inviteAccount,
   listAccounts,
+  type InviteEmail,
   saveAccount,
   setupLink,
   type Account,
@@ -33,7 +34,7 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
   const { isDev, session } = useAuth();
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [link, setLink] = useState<{ id: string; url: string; exp: string } | null>(null);
+  const [link, setLink] = useState<{ id: string; url: string; exp: string; email?: InviteEmail; emailAsked: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   // The role the new-account form opens with (null: closed).
   const [adding, setAdding] = useState<AccountRole | null>(null);
@@ -48,10 +49,10 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
   }, []);
   useEffect(load, [load]);
 
-  const invite = async (a: Account) => {
+  const invite = async (a: Account, sendEmail = false) => {
     try {
-      const r = await inviteAccount(a.id);
-      setLink({ id: a.id, url: setupLink(r.login, r.code), exp: r.exp });
+      const r = await inviteAccount(a.id, { sendEmail });
+      setLink({ id: a.id, url: setupLink(r.login, r.code), exp: r.exp, email: r.email, emailAsked: sendEmail });
       setCopied(false);
       load();
     } catch (e) {
@@ -107,6 +108,16 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
       {link && (
         <div className="grid gap-2 rounded-lg border border-accent/40 bg-accent/10 p-3 text-sm">
           <div className="font-semibold text-text">Setup link for {link.id}</div>
+          {link.emailAsked &&
+            (link.email?.ok ? (
+              <div className="flex items-center gap-1.5 text-emerald-200">
+                <Mail size={14} /> Emailed their login and this link to {link.email.to}.
+              </div>
+            ) : (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-amber-200">
+                Not emailed{link.email?.error ? `: ${link.email.error}` : " (the sign-in service has not been updated yet)"}. Send them the link below yourself.
+              </div>
+            ))}
           <div className="text-text-muted">
             Works once, until {new Date(link.exp).toLocaleString()}. It is shown only now; send it to the person directly.
           </div>
@@ -193,6 +204,15 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
                     <button className="btn !py-1 text-xs" onClick={() => void invite(a)} title="Make a one-time setup link (new password)">
                       <Link2 size={12} /> {a.hasPassword ? "Reset link" : "Setup link"}
                     </button>
+                    {a.role !== "operator" && a.login.includes("@") && !a.disabled && (
+                      <button
+                        className="btn !py-1 text-xs"
+                        onClick={() => void invite(a, true)}
+                        title={`Email ${a.login} their login and a new one-time link to set their password`}
+                      >
+                        <Mail size={12} /> Email link
+                      </button>
+                    )}
                     {a.id !== session?.accountId && (
                       <button className="btn !py-1 text-xs" onClick={() => void toggleDisabled(a)}>
                         {a.disabled ? "Enable" : "Disable"}
@@ -214,10 +234,10 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
           taken={new Set((accounts || []).map((a) => a.id))}
           linked={linkedIds}
           onClose={() => setAdding(null)}
-          onCreated={(a) => {
+          onCreated={(a, sendEmail) => {
             setAdding(null);
             load();
-            void invite(a);
+            void invite(a, sendEmail);
           }}
         />
       )}
@@ -240,7 +260,7 @@ function NewAccount({
   taken: Set<string>;
   linked: Set<string | null | undefined>;
   onClose: () => void;
-  onCreated: (a: Account) => void;
+  onCreated: (a: Account, sendEmail: boolean) => void;
 }) {
   const [role, setRole] = useState<AccountRole>(isDev ? initialRole : "operator");
   const [operatorId, setOperatorId] = useState("");
@@ -250,6 +270,8 @@ function NewAccount({
   const [projects, setProjects] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Accounts that sign in with an email address get their login and setup link by email.
+  const [sendEmail, setSendEmail] = useState(true);
 
   const op = registry.operators.find((o) => o.id === operatorId);
   const effLogin = role === "operator" ? op?.code || "" : login.trim();
@@ -272,7 +294,7 @@ function NewAccount({
         operatorId: role === "client" ? null : operatorId || null,
         projects: role === "client" ? projects.split(",").map((p) => p.trim()).filter(Boolean) : [],
       });
-      onCreated(r.record);
+      onCreated(r.record, role !== "operator" && sendEmail);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the account");
     } finally {
@@ -349,13 +371,22 @@ function NewAccount({
             )}
           </>
         )}
+        {role !== "operator" && (
+          <label className="flex items-start gap-2 text-sm text-text-muted">
+            <input type="checkbox" className="mt-1" checked={sendEmail} onChange={(e) => setSendEmail(e.target.checked)} />
+            <span>
+              Email them their login and a one-time link to set their password
+              <span className="block text-xs text-text-dim">From egodash@aithoth.com; replies come to you. The link is also shown here.</span>
+            </span>
+          </label>
+        )}
         {error && <div className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">{error}</div>}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
           <button type="submit" className="btn !border-accent/40 !text-accent-hover" disabled={busy || !effLogin || !effName}>
-            {busy ? "Creating…" : "Create and make setup link"}
+            {busy ? "Creating…" : role !== "operator" && sendEmail ? "Create and email setup link" : "Create and make setup link"}
           </button>
         </div>
       </form>

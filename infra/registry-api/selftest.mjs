@@ -47,7 +47,7 @@ import worker, {
   applyTrainingPass,
   applyTrainingReset,
   trainingTeam,
-  welcomeEmail,
+  welcomeEmail, accountWelcomeEmail,
   formatExpiry,
   applyStaffAccount,
   accountIdFor,
@@ -1072,6 +1072,28 @@ check("welcome: no account means no setup link, no egodash links; an email login
   );
   const lead = welcomeEmail({ name: "Lee", staffId: "MY-003", pin: "5830", setup: { url: "https://x/#/setup?login=lee%40aithoth.com&code=z", exp: "2026-12-09T00:00:00Z", login: "lee@aithoth.com" }, site: "Malaysia", dashboardUrl: "https://x/" });
   eq([lead.text.includes("egodash username:   lee@aithoth.com"), lead.text.includes("also your egodash username"), lead.text.includes("Use your username, lee@aithoth.com")], [true, false, true], "username named when it is not the staff ID");
+});
+
+check("account welcome: a Dev gets their login, access and a one-time link, never a password", () => {
+  const setup = { url: "https://egodash.aithoth.com/#/setup?login=dev%40aithoth.com&code=abc123", exp: "2026-12-12T22:00:00.000Z", login: "dev@aithoth.com" };
+  const m = accountWelcomeEmail({ name: "Dee <i>", login: "dev@aithoth.com", role: "dev", setup, dashboardUrl: "https://egodash.aithoth.com/", replyTo: "boss@aithoth.com" });
+  for (const part of ["Hello Dee <i>,", "Login:   dev@aithoth.com", "Access:  Dev", setup.url, "client connections and every account", "Reply to this email", "(UTC)"]) {
+    if (!m.text.includes(part)) throw new Error(`text lacks ${part}`);
+  }
+  for (const part of ["Welcome to egodash, Dee &lt;i&gt;.", "dev@aithoth.com", "#/setup?login=dev%40aithoth.com&amp;code=abc123", "Set my password", 'lang="en"']) {
+    if (!m.html.includes(part)) throw new Error(`html lacks ${part}`);
+  }
+  eq(m.subject, "Your egodash login (Dev access)", "subject");
+  if (m.html.includes("Dee <i>")) throw new Error("name not escaped in HTML");
+  if (/[\u3400-\u9fff]/.test(m.subject + m.text + m.html)) throw new Error("Chinese text in the email");
+  if (/password[ \t]*:[ \t]*\S/i.test(m.text)) throw new Error("something looks like a password value");
+  const c = accountWelcomeEmail({ name: "Cy", login: "cy@client.co", role: "client", projects: ["wirestock"], setup, dashboardUrl: "https://x/" });
+  eq([c.text.includes("Projects: wirestock"), c.text.includes("Open the data browser"), c.text.includes("Reply to this email"), c.subject], [true, true, false, "Your egodash login (Client access)"], "client");
+});
+
+check("account welcome: account emails do not count as staff welcomes", () => {
+  const doc = { sent: [{ operatorId: "op-1", ok: true, at: "a" }, { accountId: "dee", ok: true, at: "b" }] };
+  eq(Object.keys(welcomeSummary(doc)), ["op-1"], "only staff entries");
 });
 
 check("welcome: dashboard link comes from the environment, never the request", () => {
