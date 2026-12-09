@@ -40,6 +40,7 @@ import {
   type MonitorWindow,
   type Tone,
 } from "../lib/monitorApi";
+import { IntegrityPanel, IntegrityPills } from "../components/VideoIntegrityPanel";
 import { formatDuration, relativeAge } from "../lib/stations";
 import { FeedbackDialog } from "../components/monitoring/FeedbackDialog";
 import { FeedbackPanel } from "../components/monitoring/FeedbackPanel";
@@ -411,10 +412,16 @@ function ClipTile({ clip, size, onOpen }: { clip: MonitorClip; size: Size; onOpe
           </div>
         )}
         <div className="mt-1.5 flex flex-wrap gap-1.5">
-          <Metric tone={fpsTone(q)} label="FPS" value={takeFps(q) ? `${takeFps(q)!.toFixed(1)}${q.fpsNominal ? `/${q.fpsNominal}` : ""}` : "—"} />
-          <Metric tone={yieldTone(q)} label={framesInVideo(q).source === "video" ? "In video" : "Frames"}
-            value={framesInVideo(q).share != null ? `${(framesInVideo(q).share! * 100).toFixed(1)}%` : "—"} />
-          <Metric tone={gapTone(q)} label="Gaps" value={`${q.gapViolations}${q.maxFrameGapMs != null ? ` · ${Math.round(q.maxFrameGapMs)}ms` : ""}`} />
+          {q.integrity ? (
+            <IntegrityPills v={q.integrity} compact={compact} />
+          ) : (
+            <>
+              <Metric tone={fpsTone(q)} label="FPS" value={takeFps(q) ? `${takeFps(q)!.toFixed(1)}${q.fpsNominal ? `/${q.fpsNominal}` : ""}` : "—"} />
+              <Metric tone={yieldTone(q)} label={framesInVideo(q).source === "video" ? "In video" : "Frames"}
+                value={framesInVideo(q).share != null ? `${(framesInVideo(q).share! * 100).toFixed(1)}%` : "—"} />
+              <Metric tone={gapTone(q)} label="Gaps" value={`${q.gapViolations}${q.maxFrameGapMs != null ? ` · ${Math.round(q.maxFrameGapMs)}ms` : ""}`} />
+            </>
+          )}
           {q.audio && <Metric tone={audioTone(q.audio)} label="Audio" value={audioLabel(q.audio)} />}
           {compact ? (
             hiddenIssues > 0 && (
@@ -665,9 +672,19 @@ function ClipDetail({ clip, onClose, onFeedback }: { clip: MonitorClip; onClose:
             <Row k="Bucket path" v={<span className="break-all font-mono text-[0.8rem]">{clip.prefix}/</span>} />
           </div>
           <div className="flex flex-col gap-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">Quality of the whole take</div>
+            {q.integrity ? (
+              <IntegrityPanel v={q.integrity} />
+            ) : (
+              <div className="rounded-lg border border-border bg-black/20 px-3 py-2 text-sm text-text-muted">
+                Delivered-video check not in yet: it is measured from the take's frames.csv once that has uploaded.
+              </div>
+            )}
+            <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+              {q.integrity ? "Capture side (for investigation)" : "Quality of the whole take"}
+            </div>
             <div className="grid grid-cols-2 gap-2">
-              <BigMetric tone={fpsTone(q)} label="Frame rate" value={takeFps(q) ? takeFps(q)!.toFixed(1) : "—"} sub={q.fpsNominal ? `of ${q.fpsNominal} fps` : undefined} />
+              <BigMetric tone={fpsTone(q)} label={q.fpsInVideo != null ? "Frame rate in video" : "Frame rate"} value={takeFps(q) ? takeFps(q)!.toFixed(2) : "—"}
+                sub={q.fpsNominal ? `of ${q.fpsNominal} fps${q.fpsInVideo != null ? " · frames over real time" : ""}` : undefined} />
               {(() => {
                 const fv = framesInVideo(q);
                 const pct = (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`);
@@ -681,7 +698,8 @@ function ClipDetail({ clip, onClose, onFeedback }: { clip: MonitorClip; onClose:
                     sub="frames saved per eye not reported by this recorder" />
                 );
               })()}
-              <BigMetric tone={gapTone(q)} label="Frame gaps" value={String(q.gapViolations)} sub={q.maxFrameGapMs != null ? `longest ${Math.round(q.maxFrameGapMs)} ms` : undefined} />
+              <BigMetric tone={q.integrity ? "muted" : gapTone(q)} label="Gaps the station counted" value={String(q.gapViolations)}
+                sub={q.maxFrameGapMs != null ? `capture only · longest ${Math.round(q.maxFrameGapMs)} ms` : undefined} />
               <BigMetric tone={grabTone(q)} label="Camera read failures" value={String(q.grabFailures)} />
             </div>
             {q.audio && (

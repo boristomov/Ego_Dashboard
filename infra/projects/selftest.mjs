@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, compactIntegrity, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -177,6 +177,15 @@ const req = (path, init = {}, token) =>
   const done = cardEntry("zz-test", { ...card, verdict: "ok", upload: "complete", files: [{ name: "left.mp4", size: 9 }, { name: "monitor_clip.webm", size: 3 }] }, "etag2");
   check(done.preview.endsWith("monitor_clip.webm") && done.files[0].label === "Left eye video" && done.checks_passed, "a complete card plays its preview");
   check(cardEntry("zz-test", { ...card, rawPrefix: "p/other/x/" }) === null, "a card from another project's folder is ignored");
+  const gap = (ms, missing, capture) => ({ t: 70.1, ms, missing, capture, writer: missing - capture });
+  const eyeI = { writtenFrames: 36789, expectedFrames: 37010, missingFrames: 221, missingPct: 0.597, missingCapture: 221, missingWriter: 0,
+    gapCount: 8, maxGapMs: 1283.3, histogram: [{ label: "<=50", maxMs: 50, gaps: 2, frames: 2 }, { label: ">1000", maxMs: null, gaps: 2, frames: 140 }],
+    topGaps: [gap(1283.3, 76, 76), gap(1083.3, 64, 64), gap(866.7, 51, 51), gap(416.7, 24, 24), gap(50, 2, 2), gap(33.3, 1, 1), gap(33.3, 1, 1)] };
+  const withI = cardEntry("zz-test", { ...card, integrity: { v: 1, fps: 60, spanSec: 616.8, expectedFrames: 37010, missingFrames: 221, missingPct: 0.597,
+    maxGapMs: 1283.3, eyes: { left: eyeI, right: eyeI } } }, "etag3");
+  check(withI.integrity.maxGapMs === 1283.3 && withI.integrity.eyes.left.missingCapture === 221 && withI.integrity.eyes.right.topGaps.length === 5,
+    "a card's video integrity reaches the entry, longest gaps trimmed to five");
+  check(e.integrity === null && compactIntegrity({ eyes: null }) === null && withI.card_schema >= 2, "no integrity block: null; entries carry the card schema");
   const merged = mergeCards({ clips: [{ ...e, relabel: { task_name: "Pour tea" } }] }, [done]);
   check(merged.clips.length === 1 && merged.clips[0].upload === "complete" && merged.clips[0].task_name === "Pour tea", "a newer card replaces the old one, keeping a relabel");
   const packaged = mergeCards({ clips: [{ clip_id: card.takeId, source: "wirestock" }] }, [done]);

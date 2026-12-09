@@ -385,6 +385,39 @@ const FILE_LABEL = {
   "thumb.jpg": "Thumbnail",
 };
 
+// Bumped when cardEntry reads a new card field: entries built by an older
+// Worker are read again (CARD_FETCH_MAX per page load) even if the card itself
+// has not changed. 2: integrity.
+const CARD_SCHEMA = 2;
+const INTEGRITY_TOP_GAPS = 5;
+
+/**
+ * What a take's delivered video holds (the recorder's video_integrity block, from
+ * frames.csv): frames missing per eye, split into never captured vs captured but
+ * not written, the gap-length histogram and the longest gaps. Trimmed for the
+ * index. Pure, for the self-test.
+ */
+export function compactIntegrity(v) {
+  if (!v || typeof v !== "object" || !v.eyes) return null;
+  const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : null);
+  const eye = (e) => e && {
+    writtenFrames: num(e.writtenFrames), expectedFrames: num(e.expectedFrames),
+    missingFrames: num(e.missingFrames), missingPct: num(e.missingPct),
+    missingCapture: num(e.missingCapture), missingWriter: num(e.missingWriter),
+    gapCount: num(e.gapCount), maxGapMs: num(e.maxGapMs),
+    histogram: (Array.isArray(e.histogram) ? e.histogram : []).map((h) => ({
+      label: String(h.label), maxMs: h.maxMs ?? null, gaps: num(h.gaps) || 0, frames: num(h.frames) || 0,
+      capture: num(h.capture) || 0, writer: num(h.writer) || 0 })),
+    topGaps: (Array.isArray(e.topGaps) ? e.topGaps : []).slice(0, INTEGRITY_TOP_GAPS).map((g) => ({
+      t: num(g.t), ms: num(g.ms), missing: num(g.missing), capture: num(g.capture), writer: num(g.writer) })),
+  };
+  return {
+    v: num(v.v), fps: num(v.fps), spanSec: num(v.spanSec), expectedFrames: num(v.expectedFrames),
+    missingFrames: num(v.missingFrames), missingPct: num(v.missingPct), maxGapMs: num(v.maxGapMs),
+    eyes: { left: eye(v.eyes.left) || null, right: eye(v.eyes.right) || null },
+  };
+}
+
 /** A station's take card as an index entry (the ProjectClip shape). Pure, for the self-test. */
 export function cardEntry(project, card, etag, modified) {
   const base = `p/${project}/`;
@@ -425,8 +458,10 @@ export function cardEntry(project, card, etag, modified) {
     operator_id: card.operator?.id || null,
     hands: card.hands || null,
     calibration: card.calibration || null,
+    integrity: compactIntegrity(card.integrity),
     project_version: card.projectVersion ?? null,
     source: "card",
+    card_schema: CARD_SCHEMA,
     card_etag: etag || null,
     card_modified: modified || null,
   };
@@ -472,11 +507,13 @@ async function freshCardEntries(env, project, index) {
   } catch {
     return [];
   }
-  const known = new Map((index.clips || []).filter((e) => e.source === "card").map((e) => [e.clip_id, e.card_etag]));
+  const known = new Map((index.clips || []).filter((e) => e.source === "card").map((e) => [e.clip_id, e]));
   const todo = cards.filter((o) => {
-    const takeId = o.key.split("/").slice(-2, -1)[0];
-    return known.get(takeId) !== o.etag;
+    const e = known.get(o.key.split("/").slice(-2, -1)[0]);
+    return !e || e.card_etag !== o.etag || (e.card_schema || 1) < CARD_SCHEMA;
   });
+  // Changed cards first, then entries an older Worker built.
+  todo.sort((a, b) => Number(!!known.get(a.key.split("/").slice(-2, -1)[0])) - Number(!!known.get(b.key.split("/").slice(-2, -1)[0])));
   const c = { ...creds(env), bucket: env.RAW_BUCKET };
   const out = await Promise.all(
     todo.slice(0, CARD_FETCH_MAX).map(async (o) => {
@@ -1216,6 +1253,7 @@ const INTERNAL_FIELDS = [
   "relabel", "site_relabel", "qa", "preview_dropped_pct",
   // From station take cards (cardEntry): the team's, never a client's.
   "upload", "verdict", "hands", "calibration", "operator_id", "card_etag", "card_modified", "project_version", "source",
+  "integrity", "card_schema",
 ];
 
 /** projects/<id>/tasks.json, {"tasks": [{name, category, activity, environment, topic}]}: what a recording may be relabelled to. */
