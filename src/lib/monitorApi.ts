@@ -24,7 +24,12 @@ export interface MonitorQuality {
   frameCount: number;
   fpsNominal: number | null;
   fpsMeasured: number | null;
+  /** Frames captured / frames the take's length should hold at the nominal rate. */
   frameYield: number | null;
+  /** Frames that reached each eye's video (recorder from 9 Dec 2026). */
+  framesWritten?: { left?: number; right?: number } | null;
+  /** The worst eye's written frames / nominal frames: what QA and the client get. */
+  videoYield?: number | null;
   grabFailures: number;
   gapViolations: number;
   maxFrameGapMs: number | null;
@@ -176,9 +181,33 @@ export function fpsTone(q: MonitorQuality): Tone {
   return r >= 0.95 ? "ok" : r >= 0.85 ? "warn" : "bad";
 }
 
+/**
+ * Share of the take's frames that are in the delivered video, worst eye. A frame the
+ * camera delivered but the writer never saved (the disk stalled) is lost all the same,
+ * so this is the number that matters; takes from older recorders only report frames
+ * captured, which is used instead and labelled as such.
+ */
+export function framesInVideo(q: MonitorQuality): { share: number | null; source: "video" | "captured"; left: number | null; right: number | null } {
+  const nominal = q.fpsNominal && q.durationSec ? q.fpsNominal * q.durationSec : 0;
+  const w = q.framesWritten || {};
+  const per = (n: number | undefined) => (nominal > 0 && typeof n === "number" ? n / nominal : null);
+  const left = per(w.left), right = per(w.right);
+  const worst = left != null && right != null ? Math.min(left, right) : left ?? right;
+  const share = q.videoYield ?? worst;
+  if (share != null) return { share, source: "video", left, right };
+  // Older recorders: the worst eye's loss is in the status ("DEGRADED – 924 frames lost").
+  const lost = /(\d+)\s+frames?\s+lost/i.exec(q.status || "");
+  if (lost && nominal > 0 && q.frameCount) {
+    return { share: Math.max(0, q.frameCount - Number(lost[1])) / nominal, source: "video", left: null, right: null };
+  }
+  return { share: q.frameYield, source: "captured", left: null, right: null };
+}
+
+/** Green within QA's 0.5% dropped-frame limit, amber to 2%, red beyond. */
 export function yieldTone(q: MonitorQuality): Tone {
-  if (q.frameYield == null) return "muted";
-  return q.frameYield >= 0.98 ? "ok" : q.frameYield >= 0.9 ? "warn" : "bad";
+  const { share } = framesInVideo(q);
+  if (share == null) return "muted";
+  return share >= 0.995 ? "ok" : share >= 0.98 ? "warn" : "bad";
 }
 
 export function gapTone(q: MonitorQuality): Tone {
