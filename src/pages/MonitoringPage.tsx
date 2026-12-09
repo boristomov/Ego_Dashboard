@@ -34,6 +34,7 @@ import {
   grabTone,
   statusTone,
   yieldTone,
+  framesInVideo,
   type MonitorAudio,
   type MonitorClip,
   type MonitorWindow,
@@ -411,7 +412,8 @@ function ClipTile({ clip, size, onOpen }: { clip: MonitorClip; size: Size; onOpe
         )}
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           <Metric tone={fpsTone(q)} label="FPS" value={takeFps(q) ? `${takeFps(q)!.toFixed(1)}${q.fpsNominal ? `/${q.fpsNominal}` : ""}` : "—"} />
-          <Metric tone={yieldTone(q)} label="Frames" value={q.frameYield != null ? `${(q.frameYield * 100).toFixed(1)}%` : "—"} />
+          <Metric tone={yieldTone(q)} label={framesInVideo(q).source === "video" ? "In video" : "Frames"}
+            value={framesInVideo(q).share != null ? `${(framesInVideo(q).share! * 100).toFixed(1)}%` : "—"} />
           <Metric tone={gapTone(q)} label="Gaps" value={`${q.gapViolations}${q.maxFrameGapMs != null ? ` · ${Math.round(q.maxFrameGapMs)}ms` : ""}`} />
           {q.audio && <Metric tone={audioTone(q.audio)} label="Audio" value={audioLabel(q.audio)} />}
           {compact ? (
@@ -666,7 +668,19 @@ function ClipDetail({ clip, onClose, onFeedback }: { clip: MonitorClip; onClose:
             <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">Quality of the whole take</div>
             <div className="grid grid-cols-2 gap-2">
               <BigMetric tone={fpsTone(q)} label="Frame rate" value={takeFps(q) ? takeFps(q)!.toFixed(1) : "—"} sub={q.fpsNominal ? `of ${q.fpsNominal} fps` : undefined} />
-              <BigMetric tone={yieldTone(q)} label="Frames kept" value={q.frameYield != null ? `${(q.frameYield * 100).toFixed(1)}%` : "—"} />
+              {(() => {
+                const fv = framesInVideo(q);
+                const pct = (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`);
+                return fv.source === "video" ? (
+                  <BigMetric tone={yieldTone(q)} label="Frames in video" value={pct(fv.share)}
+                    sub={fv.left != null || fv.right != null
+                      ? `L ${pct(fv.left)} · R ${pct(fv.right)} · captured ${pct(q.frameYield)}`
+                      : `worst eye, from the take status · captured ${pct(q.frameYield)}`} />
+                ) : (
+                  <BigMetric tone={yieldTone(q)} label="Frames captured" value={pct(fv.share)}
+                    sub="frames saved per eye not reported by this recorder" />
+                );
+              })()}
               <BigMetric tone={gapTone(q)} label="Frame gaps" value={String(q.gapViolations)} sub={q.maxFrameGapMs != null ? `longest ${Math.round(q.maxFrameGapMs)} ms` : undefined} />
               <BigMetric tone={grabTone(q)} label="Camera read failures" value={String(q.grabFailures)} />
             </div>
