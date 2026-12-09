@@ -16,7 +16,7 @@
 //   GET  /file?p=<id>&k=<key>&g=<grant>[&dl=1]
 //                                  302 to a presigned URL for that one file
 //   POST /projects/<id>/delete {item}
-//   POST /projects/<id>/relabel {item, task}
+//   POST /projects/<id>/relabel {item, task} | {items: [...], site}   (admins; site: one or many at once)
 //                                  admins: delete one recording from the raw
 //                                  bucket and the project (see deleteRecording)
 //
@@ -444,7 +444,7 @@ export function mergeCards(index, entries) {
     } else if (list[i].source === "card" || !list[i].source) {
       // A packaged clip of the same take (published later) wins; a card only
       // updates a card.
-      if (list[i].source === "card") list[i] = { ...e, relabel: list[i].relabel ?? null, task_name: list[i].relabel?.task_name || e.task_name };
+      if (list[i].source === "card") list[i] = keepCorrections(list[i], e);
     }
   }
   list.sort((a, b) => String(b.start_time_utc || "").localeCompare(String(a.start_time_utc || "")));
@@ -821,7 +821,7 @@ export function mergeLegacy(index, entries) {
       at.set(e.raw_prefix, list.length);
       list.push(e);
     } else if (list[i].source === "raw") {
-      list[i] = { ...e, relabel: list[i].relabel ?? null, task_name: list[i].relabel?.task_name || e.task_name };
+      list[i] = keepCorrections(list[i], e);
     }
   }
   list.sort((a, b) => String(b.start_time_utc || "").localeCompare(String(a.start_time_utc || "")));
@@ -1213,7 +1213,7 @@ const entryId = (e) => e.clip_id || e.session;
 /** Fields only admins see: our own acceptance checks and where the raw take lives. */
 const INTERNAL_FIELDS = [
   "checks", "checks_passed", "sync", "quality_status", "interim", "capture_format", "raw_prefix", "task_as_recorded",
-  "relabel", "qa", "preview_dropped_pct",
+  "relabel", "site_relabel", "qa", "preview_dropped_pct",
   // From station take cards (cardEntry): the team's, never a client's.
   "upload", "verdict", "hands", "calibration", "operator_id", "card_etag", "card_modified", "project_version", "source",
 ];
@@ -1240,6 +1240,75 @@ export function relabelEntry(entry, task, who, at) {
   }
   next.relabel = { task_name: task.name, from: entry.relabel?.from ?? entry.task_name, by: who, at };
   return next;
+}
+
+/** Where a station can be collecting. Mirrors COLLECTION_SITES (src/lib/registry.ts) and the recorder's. */
+export const COLLECTION_SITES = ["Malaysia", "Indonesia", "US San Mateo", "Beijing", "Philippines"];
+
+/**
+ * The index entry with its site corrected (a station's site menu was wrong, e.g. rig 2 in
+ * Malaysia said "Beijing" for weeks). The site shown, and the site_location check against the
+ * project's sites, change at once; `site_relabel` records who changed it from what, and keeps the
+ * correction when a newer card or raw listing refreshes the entry (mergeCards / mergeLegacy).
+ * Pure, for the self-test.
+ */
+export function siteRelabelEntry(entry, site, projectSites, who, at) {
+  const sites = (projectSites || []).map(String);
+  const next = { ...entry, qa: { ...(entry.qa || {}), site } };
+  next.site_relabel = { site, from: entry.site_relabel?.from ?? entry.qa?.site ?? null, sites, by: who, at };
+  if (Array.isArray(entry.checks) && sites.length) {
+    const ok = sites.includes(site);
+    let found = false;
+    next.checks = entry.checks.map((c) => {
+      if (c.id !== "site_location") return c;
+      found = true;
+      return { ...c, ok, status: ok ? "pass" : "fail", value: site, limit: sites.join(" or ") };
+    });
+    if (found && entry.verdict) {
+      const failing = next.checks.some((c) => c.status === "fail" || c.ok === false);
+      const warning = next.checks.some((c) => c.status === "warn");
+      // Only the site can have moved the verdict: other failures keep it failed.
+      next.verdict = failing ? "fail" : entry.verdict === "fail" ? (warning ? "warn" : "ok") : entry.verdict;
+      next.checks_passed = next.verdict !== "fail";
+    }
+  }
+  return next;
+}
+
+/** A refreshed entry (newer card or raw listing) keeps the browser's task and site corrections. Pure. */
+function keepCorrections(old, fresh) {
+  let next = { ...fresh, relabel: old.relabel ?? null, task_name: old.relabel?.task_name || fresh.task_name };
+  const sr = old.site_relabel;
+  if (sr?.site) next = { ...siteRelabelEntry(next, sr.site, sr.sites, sr.by, sr.at), site_relabel: sr };
+  return next;
+}
+
+async function relabelSites(env, project, items, site, who) {
+  const allowed = new Set([...COLLECTION_SITES, ...((projectRecord(project)?.sites) || [])]);
+  if (!allowed.has(site)) return { status: 400, body: { error: `"${site}" is not a site (${[...allowed].join(", ")})` } };
+  const sites = projectRecord(project)?.sites || [];
+  const { index, missing } = await readIndex(env, project);
+  if (missing) return { status: 404, body: { error: "this project has nothing published yet" } };
+  const field = index.clips ? "clips" : "sessions";
+  const list = index[field] || [];
+  const pos = new Map(list.map((e, i) => [entryId(e), i]));
+  const unknown = items.filter((it) => !pos.has(it));
+  if (unknown.length) return { status: 404, body: { error: `not in ${project}: ${unknown.slice(0, 5).join(", ")}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ""}` } };
+  const at = new Date().toISOString();
+  const entries = [];
+  let changed = 0;
+  for (const it of items) {
+    const i = pos.get(it);
+    if ((list[i].qa?.site ?? null) === site) { entries.push(list[i]); continue; }
+    list[i] = siteRelabelEntry(list[i], site, sites, who, at);
+    entries.push(list[i]);
+    changed++;
+  }
+  if (changed) {
+    index.updated_at = at;
+    await putJson(deleteCreds(env, env.PROJECTS_BUCKET), `projects/${project}/index.json`, index, { "cache-control": "no-cache" });
+  }
+  return { status: 200, body: { entries, changed } };
 }
 
 async function relabelRecording(env, project, item, taskName, who) {
@@ -1564,7 +1633,17 @@ export default {
         if (!who.admin) return json({ error: "only admins can relabel recordings" }, 403);
         if (!who.projects.includes(rel[1])) return json({ error: "unknown project" }, 404);
         if (!configured || !deletesConfigured(env)) return json({ error: "editing is not configured on ego-projects" }, 500);
-        const { item, task } = await request.json().catch(() => ({}));
+        const { item, items, task, site } = await request.json().catch(() => ({}));
+        if (site !== undefined) {
+          await refreshProjects(env);
+          const list = Array.isArray(items) ? items : item ? [item] : [];
+          if (!list.length || list.length > 2000 || list.some((x) => typeof x !== "string" || !x || x.length > 80)) {
+            return json({ error: "items required (1 to 2000 take ids)" }, 400);
+          }
+          if (typeof site !== "string" || !site.trim() || site.length > 60) return json({ error: "site required" }, 400);
+          const r = await relabelSites(env, rel[1], [...new Set(list)], site.trim(), who.who);
+          return json(r.body, r.status);
+        }
         if (!item || typeof item !== "string" || item.length > 80) return json({ error: "item required" }, 400);
         if (!task || typeof task !== "string" || task.length > 120) return json({ error: "task required" }, 400);
         const r = await relabelRecording(env, rel[1], item, task, who.who);

@@ -67,6 +67,8 @@ export type ProjectClip = {
   files: ProjectFile[];
   /** Admins only: relabelled in the data browser; set until the publisher has updated the clip's files. */
   relabel?: { task_name: string; from?: string | null; by?: string; at?: string } | null;
+  /** Admins only: the site corrected in the data browser (the station's site menu was wrong). */
+  site_relabel?: { site: string; from?: string | null; by?: string; at?: string } | null;
   /** Admins only (scripts/project_feed.py): facts behind the checklist. */
   qa?: {
     site?: string;
@@ -285,6 +287,19 @@ export function relabelProjectItem(project: string, item: string, task: string):
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ item, task }),
+  });
+}
+
+/**
+ * Admins: correct the site of one or many recordings (e.g. takes a station filed under the wrong
+ * site). The index changes at once, the site check is judged again against the project's sites,
+ * and the correction survives the entry being refreshed from a newer take card.
+ */
+export function relabelProjectSites(project: string, items: string[], site: string): Promise<{ entries: ProjectClip[]; changed: number }> {
+  return req(`/projects/${encodeURIComponent(project)}/relabel`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ items, site }),
   });
 }
 
