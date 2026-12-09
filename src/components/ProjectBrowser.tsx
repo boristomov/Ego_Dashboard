@@ -46,6 +46,7 @@ import { COLLECTION_SITES, describeRules } from "../lib/registry";
 import { badgeRank, fileBadge } from "../lib/projectFiles";
 import { ProjectDownloadModal } from "./ProjectDownloadModal";
 import { QaBadge, QaChecklist, QaStrip, checkLabel } from "./QaChecklist";
+import { IntegrityPanel, IntegrityPills } from "./VideoIntegrityPanel";
 import { itemFlagKey, matchesFlagFilter, useFlags, type FlagFilter } from "../context/Flags";
 import { FlagNote, FlagsSignInHint, ReviewButtons, ReviewChips, flagFilterOptions, useMarkCounts } from "./FlagControl";
 
@@ -81,6 +82,7 @@ export type Item = {
   /** Station takes (take.json): still uploading, and the worst check. */
   upload?: ProjectClip["upload"];
   verdict?: ProjectClip["verdict"];
+  integrity?: ProjectClip["integrity"];
 };
 
 function fromClip(c: ProjectClip): Item {
@@ -110,6 +112,7 @@ function fromClip(c: ProjectClip): Item {
     qa: c.qa,
     upload: c.upload,
     verdict: c.verdict,
+    integrity: c.integrity,
   };
 }
 
@@ -1087,6 +1090,17 @@ const ItemCard = memo(function ItemCard({
 
         {doc.admin && !item.sample && (
           <div className="flex flex-col gap-1.5">
+            {item.integrity && (
+              <details className="rounded-md border border-border bg-input/40 px-2 py-1 text-[0.74rem]">
+                <summary className="flex cursor-pointer select-none flex-wrap items-center gap-1.5 text-text-muted">
+                  <span>Delivered video</span>
+                  <IntegrityPills v={item.integrity} compact />
+                </summary>
+                <div className="mt-2">
+                  <IntegrityPanel v={item.integrity} narrow />
+                </div>
+              </details>
+            )}
             <QaStrip checks={item.checks} durationSec={item.durationSec} />
             {item.qa && (item.qa.site || item.qa.operator || item.qa.stopped_by) && (
               <div className="text-[0.66rem] text-text-dim">

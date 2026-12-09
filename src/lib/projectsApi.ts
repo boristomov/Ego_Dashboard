@@ -6,6 +6,7 @@
 // (context/Auth.tsx), with the slow PBKDF2 half run here, as in registryApi.
 
 import { registryToken } from "./registryApi";
+import type { VideoIntegrity } from "./videoIntegrity";
 import { withView } from "./viewAs";
 
 type ViteEnv = { env?: { VITE_PROJECTS_ENDPOINT?: string } };
@@ -87,6 +88,8 @@ export type ProjectClip = {
   verdict?: "ok" | "warn" | "fail" | null;
   hands?: { inFramePct?: number; outEvents?: number; speedP95?: number; fastPct?: number } | null;
   calibration?: { exposureVerdict?: string | null; ageH?: number | null } | null;
+  /** What each eye's delivered video holds, from frames.csv (the team only). */
+  integrity?: VideoIntegrity | null;
   operator_id?: string | null;
   project_version?: number | null;
 };

@@ -9,6 +9,7 @@
 
 import { withView } from "./viewAs";
 import { RegistryApiError, registryToken, signOut } from "./registryApi";
+import { gapMsTone, integrityIssue, integrityTone, type VideoIntegrity } from "./videoIntegrity";
 
 type ViteEnv = { env?: { VITE_MONITOR_ENDPOINT?: string } };
 const ENV = (import.meta as unknown as ViteEnv).env ?? {};
@@ -30,6 +31,13 @@ export interface MonitorQuality {
   framesWritten?: { left?: number; right?: number } | null;
   /** The worst eye's written frames / nominal frames: what QA and the client get. */
   videoYield?: number | null;
+  /**
+   * What each eye's delivered video holds, from frames.csv (recorder from 9 Dec 2026,
+   * backfilled for earlier takes): missing frames, gaps, never captured vs not written.
+   */
+  integrity?: VideoIntegrity | null;
+  /** Frames in the worse eye's video / the take's span. */
+  fpsInVideo?: number | null;
   grabFailures: number;
   gapViolations: number;
   maxFrameGapMs: number | null;
@@ -170,6 +178,7 @@ export type Tone = "ok" | "warn" | "bad" | "muted";
  * (frames arrive in bursts) read 0.6-32 fps on takes that kept 99.7% of 60 fps.
  */
 export function takeFps(q: MonitorQuality): number | null {
+  if (q.fpsInVideo != null) return q.fpsInVideo;
   if (q.fpsNominal && q.frameYield != null) return q.fpsNominal * q.frameYield;
   return q.fpsMeasured || null;
 }
@@ -188,6 +197,12 @@ export function fpsTone(q: MonitorQuality): Tone {
  * captured, which is used instead and labelled as such.
  */
 export function framesInVideo(q: MonitorQuality): { share: number | null; source: "video" | "captured"; left: number | null; right: number | null } {
+  const iv = q.integrity?.eyes;
+  if (iv && (iv.left || iv.right)) {
+    const per = (e: typeof iv.left) => (e && e.expectedFrames ? e.writtenFrames / e.expectedFrames : null);
+    const left = per(iv.left), right = per(iv.right);
+    return { share: left != null && right != null ? Math.min(left, right) : left ?? right, source: "video", left, right };
+  }
   const nominal = q.fpsNominal && q.durationSec ? q.fpsNominal * q.durationSec : 0;
   const w = q.framesWritten || {};
   const per = (n: number | undefined) => (nominal > 0 && typeof n === "number" ? n / nominal : null);
@@ -211,6 +226,7 @@ export function yieldTone(q: MonitorQuality): Tone {
 }
 
 export function gapTone(q: MonitorQuality): Tone {
+  if (q.integrity) return gapMsTone(q.integrity.maxGapMs, q.integrity.fps);
   if ((q.maxFrameGapMs ?? 0) > 500 || q.gapViolations > 10) return "bad";
   if ((q.maxFrameGapMs ?? 0) > 200 || q.gapViolations > 0) return "warn";
   return "ok";
@@ -235,6 +251,7 @@ export function statusTone(status: string): Tone {
 /** The worst tone across everything on the overlay. */
 export function clipTone(q: MonitorQuality): Tone {
   const tones = [
+    integrityTone(q.integrity),
     statusTone(q.status),
     fpsTone(q),
     yieldTone(q),
@@ -249,9 +266,12 @@ export function clipTone(q: MonitorQuality): Tone {
 /** Plain-language reasons a clip is flagged, worst first. */
 export function clipIssues(q: MonitorQuality): string[] {
   const out: string[] = [];
+  // What ships first: the delivered video, when the take has the frames.csv measurement.
+  const video = integrityIssue(q.integrity);
+  if (video) out.push(video);
   if (statusTone(q.status) !== "ok" && statusTone(q.status) !== "muted") out.push(q.status);
-  if (fpsTone(q) === "bad" || fpsTone(q) === "warn") out.push(`Frame rate ${takeFps(q)?.toFixed(1)} of ${q.fpsNominal}`);
-  if (gapTone(q) !== "ok") out.push(`${q.gapViolations} frame gaps, longest ${Math.round(q.maxFrameGapMs ?? 0)} ms`);
+  if (!q.integrity && (fpsTone(q) === "bad" || fpsTone(q) === "warn")) out.push(`Frame rate ${takeFps(q)?.toFixed(1)} of ${q.fpsNominal}`);
+  if (!q.integrity && gapTone(q) !== "ok") out.push(`${q.gapViolations} frame gaps, longest ${Math.round(q.maxFrameGapMs ?? 0)} ms`);
   if (q.grabFailures > 0) out.push(`${q.grabFailures} camera read failures`);
   for (const e of q.exposure) {
     if (exposureTone(e.verdict) === "bad") out.push(`${e.label || "Scene"} ${e.verdict.replace("_", " ")}`);
