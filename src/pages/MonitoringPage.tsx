@@ -418,10 +418,11 @@ function ClipTile({ clip, size, onOpen }: { clip: MonitorClip; size: Size; onOpe
             <IntegrityPills v={q.integrity} compact={compact} />
           ) : (
             <>
-              <Metric tone={fpsTone(q)} label="FPS" value={takeFps(q) ? `${takeFps(q)!.toFixed(1)}${q.fpsNominal ? `/${q.fpsNominal}` : ""}` : "—"} />
-              <Metric tone={yieldTone(q)} label={framesInVideo(q).source === "video" ? "In video" : "Frames"}
-                value={framesInVideo(q).share != null ? `${(framesInVideo(q).share! * 100).toFixed(1)}%` : "—"} />
-              <Metric tone={gapTone(q)} label="Gaps" value={`${q.gapViolations}${q.maxFrameGapMs != null ? ` · ${Math.round(q.maxFrameGapMs)}ms` : ""}`} />
+              {/* Not measured yet: the delivered video's frame log has not uploaded. The
+                  station's own counts miss capture gaps and read 100 % over them, so they
+                  are not shown as the video's figure. */}
+              <Metric tone="muted" label="Video check" value="pending upload" />
+              <Metric tone={gapTone(q)} label="Station gaps" value={`${q.gapViolations}${q.maxFrameGapMs != null ? ` · ${Math.round(q.maxFrameGapMs)}ms` : ""}`} />
             </>
           )}
           {q.audio && <Metric tone={audioTone(q.audio)} label="Audio" value={audioLabel(q.audio)} />}
@@ -701,10 +702,12 @@ function ClipDetail({ clip, onClose, onFeedback }: { clip: MonitorClip; onClose:
                 const fv = framesInVideo(q);
                 const pct = (v: number | null) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`);
                 return fv.source === "video" ? (
-                  <BigMetric tone={yieldTone(q)} label="Frames in video" value={pct(fv.share)}
+                  <BigMetric tone={q.integrity ? yieldTone(q) : "muted"}
+                    label={q.integrity ? "Frames in video" : "Frames written (station's count)"} value={pct(fv.share)}
                     sub={fv.left != null || fv.right != null
                       ? `L ${pct(fv.left)} · R ${pct(fv.right)} · captured ${pct(q.frameYield)}`
-                      : `worst eye, from the take status · captured ${pct(q.frameYield)}`} />
+                      : `worst eye, from the take status · captured ${pct(q.frameYield)}`}
+                      {...(q.integrity ? {} : { sub: "capture gaps not counted; the delivered-video check comes from frames.csv" })} />
                 ) : (
                   <BigMetric tone={yieldTone(q)} label="Frames captured" value={pct(fv.share)}
                     sub="frames saved per eye not reported by this recorder" />
