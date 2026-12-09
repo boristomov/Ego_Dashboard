@@ -35,7 +35,8 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
   const [error, setError] = useState<string | null>(null);
   const [link, setLink] = useState<{ id: string; url: string; exp: string } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [adding, setAdding] = useState(false);
+  // The role the new-account form opens with (null: closed).
+  const [adding, setAdding] = useState<AccountRole | null>(null);
 
   const load = useCallback(() => {
     listAccounts()
@@ -82,8 +83,9 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
     const order: AccountRole[] = ["dev", "lead", "client", "operator"];
     return order
       .map((r) => ({ role: r, list: (accounts || []).filter((a) => a.role === r) }))
-      .filter((g) => g.list.length);
-  }, [accounts]);
+      // An empty group still shows when this account can add to it (its Add button).
+      .filter((g) => g.list.length || (accounts && canEdit && (isDev || g.role === "operator")));
+  }, [accounts, canEdit, isDev]);
 
   return (
     <div className="grid gap-4">
@@ -94,7 +96,7 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
             : "Operators who can sign in to see their own performance. Make a setup link and hand it to them; they choose their own password."}
         </p>
         {canEdit && (
-          <button className="btn !border-accent/40 !text-accent-hover" onClick={() => setAdding(true)}>
+          <button className="btn !border-accent/40 !text-accent-hover" onClick={() => setAdding("operator")}>
             <Plus size={15} /> New account
           </button>
         )}
@@ -132,6 +134,15 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
         <section key={g.role} className="grid gap-2">
           <h3 className="flex items-baseline gap-2 text-sm font-semibold uppercase tracking-wider text-text-muted">
             {ROLE_LABEL[g.role]}s <span className="text-xs font-normal normal-case tracking-normal text-text-dim">{ROLE_HINT[g.role]}</span>
+            {canEdit && (isDev || g.role === "operator") && (
+              <button
+                type="button"
+                className="ml-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs font-medium normal-case tracking-normal text-text-muted hover:border-accent/50 hover:text-text"
+                onClick={() => setAdding(g.role)}
+              >
+                <Plus size={12} /> Add {ROLE_LABEL[g.role].toLowerCase()}
+              </button>
+            )}
           </h3>
           <ul className="grid gap-2 md:grid-cols-2">
             {g.list.map((a) => (
@@ -199,11 +210,12 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
         <NewAccount
           registry={registry}
           isDev={isDev}
+          initialRole={adding}
           taken={new Set((accounts || []).map((a) => a.id))}
           linked={linkedIds}
-          onClose={() => setAdding(false)}
+          onClose={() => setAdding(null)}
           onCreated={(a) => {
-            setAdding(false);
+            setAdding(null);
             load();
             void invite(a);
           }}
@@ -216,6 +228,7 @@ export function AccountsTab({ registry, canEdit }: { registry: Registry; canEdit
 function NewAccount({
   registry,
   isDev,
+  initialRole,
   taken,
   linked,
   onClose,
@@ -223,12 +236,13 @@ function NewAccount({
 }: {
   registry: Registry;
   isDev: boolean;
+  initialRole: AccountRole;
   taken: Set<string>;
   linked: Set<string | null | undefined>;
   onClose: () => void;
   onCreated: (a: Account) => void;
 }) {
-  const [role, setRole] = useState<AccountRole>("operator");
+  const [role, setRole] = useState<AccountRole>(isDev ? initialRole : "operator");
   const [operatorId, setOperatorId] = useState("");
   const [name, setName] = useState("");
   const [login, setLogin] = useState("");
