@@ -255,7 +255,7 @@ export function isGuardrailFramesKey(key) {
 async function collectGuardrail(env, days) {
   const keys = [];
   for (const prefix of guardrailListings(days, new Date())) {
-    keys.push(...(await listKeys(env, { prefix })).filter((k) => !k.endsWith(".frames.json")));
+    keys.push(...(await listKeys(env, { prefix, startAfter: undefined })).filter((k) => !k.endsWith(".frames.json")));
   }
   const notes = [];
   const stops = (
