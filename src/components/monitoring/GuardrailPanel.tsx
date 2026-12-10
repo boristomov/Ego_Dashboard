@@ -4,15 +4,15 @@ import { fetchGuardrailFrames, fetchGuardrailStops, type GuardrailStop } from ".
 import { getGuardrailVerdicts, setGuardrailVerdict, type GuardrailVerdict, type GuardrailVerdictValue } from "../../lib/registryApi";
 import { relativeAge } from "../../lib/stations";
 
-// Takes the recorder's hands-left guardrail stopped, with the frames that
-// decided it, for a Dev or Lead to judge: was the stop fair? The answers
-// measure the guardrail (a take ends only on proof a hand went >= 50% out of
-// the frame and stayed gone; the take is always kept).
+// Takes the recorder's hands-left guardrail discarded, with the frames that
+// decided it, for a Dev or Lead to judge: was it fair? The answers measure the
+// guardrail (a take ends only on proof a hand went >= 50% out of the frame and
+// stayed gone; the take is discarded and only these frames are kept).
 
 const FRAMES: { name: string; label: string }[] = [
   { name: "crossing", label: "Crossing the edge" },
   { name: "halfOut", label: "Last seen, half or more out" },
-  { name: "trigger", label: "Gone: take stopped" },
+  { name: "trigger", label: "Gone: take discarded" },
 ];
 
 const VERDICT: Record<GuardrailVerdictValue | "open", { label: string; cls: string; Icon: typeof CheckCircle2 }> = {
@@ -56,24 +56,25 @@ export function GuardrailPanel() {
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <button type="button" className="flex items-center gap-2 text-base font-semibold" onClick={() => setOpen((o) => !o)}>
           {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <Hand size={16} className="text-accent-hover" /> Guardrail stops
+          <Hand size={16} className="text-accent-hover" /> Guardrail discards
           {stops && (
             <span className="text-sm font-normal text-text-muted">
               · {stops.length} in the last 7 days · {toReview} to review{unfair ? ` · ${unfair} not fair` : ""}
             </span>
           )}
         </button>
-        <button type="button" className="btn !py-1 text-sm" onClick={load} disabled={loading} aria-label="Refresh guardrail stops">
+        <button type="button" className="btn !py-1 text-sm" onClick={load} disabled={loading} aria-label="Refresh guardrail discards">
           {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
         </button>
       </div>
       {open && (
         <div className="border-t border-border">
-          {error && <div className="px-4 py-3 text-sm text-red-300">Could not load guardrail stops: {error}</div>}
+          {error && <div className="px-4 py-3 text-sm text-red-300">Could not load guardrail discards: {error}</div>}
           {stops && stops.length === 0 && (
             <div className="px-4 py-4 text-sm text-text-muted">
-              No take was stopped by the guardrail in the last 7 days. A take is stopped only when a hand is seen at
-              least half out of the frame and stays gone; it is always kept.
+              No take was discarded by the guardrail in the last 7 days. A take is discarded only when a hand is seen
+              at least half out of the frame and stays gone; only the frames that decided it are kept, here for 7 days
+              and in _guardrail/ for good.
             </div>
           )}
           {stops && stops.length > 0 && (
@@ -167,7 +168,9 @@ function StopRow({ stop, verdict, onVerdict }: {
             <span>Gone: <span className="text-text">{stop.goneS.toFixed(1)} s</span></span>
             {stop.hand && <span>Hand: <span className="text-text">{stop.hand === "L" ? "left" : "right"}</span></span>}
             {last?.presence != null && <span>Tracker confidence: <span className="text-text">{last.presence.toFixed(2)}</span></span>}
-            {stop.takeId && <span>Take: <span className="text-text">{stop.takeId}</span></span>}
+            {stop.takeId
+              ? <span>Take: <span className="text-text">{stop.takeId}</span></span>
+              : stop.session && <span>Session: <span className="text-text">{stop.session}</span> (discarded)</span>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -178,7 +181,7 @@ function StopRow({ stop, verdict, onVerdict }: {
               onChange={(e) => setNote(e.target.value)}
             />
             <button type="button" className="btn !py-1 text-sm" disabled={busy} onClick={() => judge("fair")}>
-              <CheckCircle2 size={14} /> Fair stop
+              <CheckCircle2 size={14} /> Fair
             </button>
             <button type="button" className="btn !py-1 text-sm" disabled={busy} onClick={() => judge("not_fair")}>
               <XCircle size={14} /> Not fair
