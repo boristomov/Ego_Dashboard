@@ -73,6 +73,23 @@ export type StationTake = {
   audioOff?: boolean;
   /** False when the take's project does not need audio. Absent on older recorders. */
   audioRequired?: boolean;
+  /** How the take was saved after Stop. Recorders from 2026-12-10 on. */
+  save?: StationTakeSave | null;
+};
+
+/** The stereo finisher's report on one take, as the heartbeat summarises it. */
+export type StationTakeSave = {
+  status?: string;
+  /** Seconds from Stop until both MP4s were verified: what the operator waits. */
+  afterStopS?: number;
+  /** Of which joining the parts into the MP4s. */
+  joinS?: number;
+  /** Share of parts encoded while the take was recording (0..1). */
+  liveShare?: number;
+  /** How the MP4s were written: "reserved" (one pass) or "faststart" (written twice). */
+  mux?: string;
+  /** True when the station was let go before the take was saved. */
+  released?: boolean;
 };
 
 export type StationDay = {
@@ -109,6 +126,8 @@ export type StationLibrary = {
   clearedAfterUpload?: StationTally;
   /** On the device and not uploaded: queued and held together. */
   awaitingUpload?: StationTally;
+  /** The last 24 hours, rolling. */
+  last24h?: StationTally;
   /** In an upload job; bytes are what the jobs still have to send. Recorders from 2026-10-26 on. */
   queuedForUpload?: StationTally;
   /** On the device, not uploaded, and in no upload job, with the reason for each take. */
@@ -173,6 +192,12 @@ export type StationUpload = {
   paused?: boolean;
   reason?: string;
   error?: string;
+  /** Age of the oldest take still waiting to upload, since it was queued. Recorders from 2026-12-10 on. */
+  oldestWaitingAgeS?: number | null;
+  /** Parts in flight now (12 between takes, 2 while recording). */
+  streams?: number | null;
+  /** Queued -> in S3 for the takes uploaded in the last 24 h. */
+  lag24h?: { takes: number; p50S: number; maxS: number } | null;
 };
 
 /**
@@ -848,4 +873,64 @@ export function batteryTone(pct: number): "ok" | "warn" | "danger" {
   if (pct <= 15) return "danger";
   if (pct <= 35) return "warn";
   return "ok";
+}
+
+/** Targets the station pipeline is held to (Dec 2026). */
+export const SAVE_TARGET_S = 30;
+export const UPLOAD_TARGET_S = 2 * 3600;
+
+export type PipelineSummary = {
+  /** Recent takes with a save report. */
+  takes: number;
+  medianAfterStopS: number | null;
+  lastAfterStopS: number | null;
+  maxAfterStopS: number | null;
+  medianJoinS: number | null;
+  medianLiveShare: number | null;
+  /** "reserved", "faststart" or both, over the recent takes. */
+  mux: string | null;
+  released: number;
+  failed: number;
+  oldestWaitingS: number | null;
+  lag: { takes: number; p50S: number; maxS: number } | null;
+  streams: number | null;
+  rateMBps: number | null;
+  owedBytes: number | null;
+  recorded24hBytes: number | null;
+};
+
+const median = (xs: number[]): number | null => {
+  if (!xs.length) return null;
+  const v = [...xs].sort((a, b) => a - b);
+  return v[Math.floor(v.length / 2)];
+};
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Recording -> saved -> in S3, from one heartbeat. */
+export function pipelineSummary(s: StationHeartbeat): PipelineSummary {
+  // recentTakes are newest first.
+  const saves = (s.library?.recentTakes || [])
+    .map((t) => t.save)
+    .filter((v): v is StationTakeSave => !!v && finite(v.afterStopS));
+  const after = saves.map((v) => v.afterStopS as number);
+  const modes = new Set(saves.flatMap((v) => (v.mux ? v.mux.split("/") : [])));
+  const up = s.upload;
+  return {
+    takes: saves.length,
+    medianAfterStopS: median(after),
+    lastAfterStopS: after.length ? after[0] : null,
+    maxAfterStopS: after.length ? Math.max(...after) : null,
+    medianJoinS: median(saves.map((v) => v.joinS).filter(finite)),
+    medianLiveShare: median(saves.map((v) => v.liveShare).filter(finite)),
+    mux: modes.size ? [...modes].sort().join(" / ") : null,
+    released: saves.filter((v) => v.released).length,
+    failed: saves.filter((v) => v.status && v.status !== "done").length,
+    oldestWaitingS: finite(up?.oldestWaitingAgeS) ? up!.oldestWaitingAgeS! : null,
+    lag: up?.lag24h ?? null,
+    streams: finite(up?.streams) ? up!.streams! : null,
+    rateMBps: finite(up?.averageMbps) ? up!.averageMbps! : null,
+    owedBytes: finite(up?.outstandingBytes) ? up!.outstandingBytes! : null,
+    recorded24hBytes: finite(s.library?.last24h?.bytes) ? s.library!.last24h!.bytes : null,
+  };
 }
