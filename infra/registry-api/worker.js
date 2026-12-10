@@ -955,6 +955,75 @@ async function casFlags(env, mutate) {
 }
 
 // ---------------------------------------------------------------------------
+// Guardrail verdicts: was a hands-left stop fair?
+// ---------------------------------------------------------------------------
+//
+// The recorder stops a take when its guardrail proves a hand went out of the
+// frame (EgoRec app/hand_guardrail.py) and files the evidence under
+// _monitor/guardrail/<date>/<takeId>.json, which the monitoring Worker lists.
+// A Dev or Lead looks at the frames and says whether the stop was fair; the
+// answers live here, keyed by the evidence file, to measure the guardrail.
+//   _registry/guardrail_verdicts.json  {schemaVersion, generatedAt, verdicts: {<key>: {verdict, note, by, at}}}
+
+const GUARDRAIL_VERDICTS_KEY_DEFAULT = "_registry/guardrail_verdicts.json";
+export const GUARDRAIL_VERDICTS = ["fair", "not_fair"];
+const MAX_GUARDRAIL_NOTE = 500;
+
+export function validateGuardrailKey(key) {
+  if (typeof key !== "string" || key.length > 300 ||
+      !/^_monitor\/guardrail\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]+\.json$/.test(key) ||
+      key.endsWith(".frames.json") || key.includes("..")) {
+    throw new HttpError(400, "not a guardrail stop");
+  }
+}
+
+/** Set (verdict "fair" | "not_fair") or clear (verdict null) one stop's verdict. Pure. */
+export function applyGuardrailVerdict(doc, body, actor, nowIso) {
+  const key = body?.key;
+  validateGuardrailKey(key);
+  const verdicts = { ...(doc.verdicts || {}) };
+  if (body?.verdict === null || body?.verdict === undefined || body?.verdict === "") {
+    delete verdicts[key];
+    return { doc: { ...doc, schemaVersion: 1, generatedAt: nowIso, verdicts }, verdict: null };
+  }
+  if (!GUARDRAIL_VERDICTS.includes(body.verdict)) throw new HttpError(400, `verdict must be one of ${GUARDRAIL_VERDICTS.join(", ")}`);
+  const note = typeof body.note === "string" ? body.note.trim() : "";
+  if (note.length > MAX_GUARDRAIL_NOTE) throw new HttpError(400, `note is over ${MAX_GUARDRAIL_NOTE} characters`);
+  const verdict = { verdict: body.verdict, ...(note ? { note } : {}), by: actor, at: nowIso };
+  verdicts[key] = verdict;
+  return { doc: { ...doc, schemaVersion: 1, generatedAt: nowIso, verdicts }, verdict };
+}
+
+async function readGuardrailVerdicts(env) {
+  const cfg = s3Config(env, env.GUARDRAIL_VERDICTS_KEY || GUARDRAIL_VERDICTS_KEY_DEFAULT);
+  const res = await s3Fetch({ method: "GET", ...cfg });
+  if (res.status === 404) return { doc: { schemaVersion: 1, generatedAt: null, verdicts: {} }, etag: null };
+  if (!res.ok) throw new HttpError(502, `guardrail verdicts read failed (S3 ${res.status})`);
+  try {
+    const doc = JSON.parse(await res.text());
+    doc.verdicts = doc.verdicts || {};
+    return { doc, etag: res.headers.get("etag") };
+  } catch {
+    throw new HttpError(500, "stored guardrail verdicts are not valid JSON; restore a prior S3 version");
+  }
+}
+
+async function casGuardrailVerdicts(env, mutate) {
+  const key = env.GUARDRAIL_VERDICTS_KEY || GUARDRAIL_VERDICTS_KEY_DEFAULT;
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const { doc, etag } = await readGuardrailVerdicts(env);
+    const { next, result } = mutate(doc);
+    const put = await writeRegistry(env, next, etag, key);
+    if (put.ok) return result;
+    lastStatus = put.status;
+    if (put.status !== 412 && put.status !== 409) throw new HttpError(502, `store rejected guardrail verdicts write (S3 ${put.status})`);
+    await new Promise((r) => setTimeout(r, 40 * (attempt + 1) + Math.random() * 40));
+  }
+  throw new HttpError(503, `guardrail verdicts too contended (last S3 ${lastStatus})`);
+}
+
+// ---------------------------------------------------------------------------
 // Feedback from Monitoring to the station screens
 // ---------------------------------------------------------------------------
 //
@@ -2816,6 +2885,27 @@ export default {
         }
         const parts = await welcomePerson(env, who, op, registry, opts);
         return json({ ok: true, operatorId: op.id, staffId: op.code, name: op.name, person, ...parts }, 200, cors);
+      }
+
+      // Guardrail verdicts (see "Guardrail verdicts" above).
+      if (path === "/guardrail/verdicts" && request.method === "GET") {
+        const { doc } = await readGuardrailVerdicts(env);
+        return json({ verdicts: doc.verdicts }, 200, cors);
+      }
+      if (path === "/guardrail/verdict" && request.method === "POST") {
+        const raw = await request.text();
+        if (raw.length > 8192) return json({ error: "body too large" }, 413, cors);
+        let body;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return json({ error: "body is not valid JSON" }, 400, cors);
+        }
+        const verdict = await casGuardrailVerdicts(env, (doc) => {
+          const r = applyGuardrailVerdict(doc, body, actor, new Date().toISOString());
+          return { next: r.doc, result: r.verdict };
+        });
+        return json({ ok: true, key: body.key, verdict }, 200, cors);
       }
 
       // Recording flags, favourites and approvals: admins only, never in the registry document.
