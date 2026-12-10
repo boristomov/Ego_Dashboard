@@ -46,6 +46,7 @@ import { integrityIssue, integrityTone } from "../lib/videoIntegrity";
 import { formatDuration, relativeAge } from "../lib/stations";
 import { FeedbackDialog } from "../components/monitoring/FeedbackDialog";
 import { FeedbackPanel } from "../components/monitoring/FeedbackPanel";
+import { GuardrailPanel } from "../components/monitoring/GuardrailPanel";
 
 const WINDOWS = [
   { minutes: 15, label: "15 min" },
@@ -217,6 +218,8 @@ export function MonitoringPage() {
           </div>
 
           <FeedbackPanel version={feedbackVersion} onTeamNote={() => setFeedbackFor("team")} />
+
+          <GuardrailPanel />
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
             <Segmented

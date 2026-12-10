@@ -11,6 +11,7 @@
 //   node infra/registry-api/selftest.mjs
 
 import worker, {
+  applyGuardrailVerdict,
   applyUpsert,
   applyDelete,
   findReferences,
@@ -1352,6 +1353,28 @@ await checkAsync("welcome: /staff/onboard and /staff/<id>/welcome end to end", a
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+// ---------------------------------------------------------------------------
+// Guardrail verdicts
+// ---------------------------------------------------------------------------
+
+check("a guardrail stop's verdict is kept, keyed by its evidence file", () => {
+  const key = "_monitor/guardrail/2026-12-10/R02-20261210T074400Z.json";
+  const r = applyGuardrailVerdict({}, { key, verdict: "not_fair", note: " hand still in view " }, "boris", "2026-12-10T10:00:00Z");
+  eq(r.doc.verdicts[key], { verdict: "not_fair", note: "hand still in view", by: "boris", at: "2026-12-10T10:00:00Z" }, "stored");
+  const f = applyGuardrailVerdict(r.doc, { key, verdict: "fair" }, "jay", "2026-12-10T11:00:00Z");
+  eq([f.doc.verdicts[key].verdict, f.doc.verdicts[key].by, "note" in f.doc.verdicts[key]], ["fair", "jay", false], "changed");
+  eq(applyGuardrailVerdict(f.doc, { key, verdict: null }, "jay", "x").doc.verdicts, {}, "cleared");
+});
+
+check("guardrail verdicts only for a stop's summary, and only fair / not fair", () => {
+  for (const key of ["_registry/access.json", "_monitor/guardrail/2026-12-10/R02-X.frames.json",
+    "_monitor/guardrail/2026-12-10/../x.json", "_monitor/2026-12-10/100000_2_s.json", null]) {
+    rejects(() => applyGuardrailVerdict({}, { key, verdict: "fair" }, "a", "t"), 400, "not a guardrail stop");
+  }
+  rejects(() => applyGuardrailVerdict({}, { key: "_monitor/guardrail/2026-12-10/R02-X.json", verdict: "maybe" }, "a", "t"), 400, "verdict");
+  rejects(() => applyGuardrailVerdict({}, { key: "_monitor/guardrail/2026-12-10/R02-X.json", verdict: "fair", note: "x".repeat(501) }, "a", "t"), 400, "note");
 });
 
 // ---------------------------------------------------------------------------

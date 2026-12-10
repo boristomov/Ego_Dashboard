@@ -219,6 +219,68 @@ export function isClipKey(key) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Guardrail stops: the recorder's evidence for every take its hands-left
+// guardrail stopped (EgoRec app/hand_guardrail.py), for a person to judge.
+//   _monitor/guardrail/<UTC date>/<takeId>.json         summary (small)
+//   _monitor/guardrail/<UTC date>/<takeId>.frames.json  the three frames, base64 JPEG
+// Under _monitor/, so this Worker's key already reads them; the day listings
+// above never see them (their prefix is _monitor/<date>/).
+// ---------------------------------------------------------------------------
+
+export const GUARDRAIL_PREFIX = `${INDEX_PREFIX}guardrail/`;
+const MAX_GUARDRAIL_DAYS = 7;
+
+/** The day prefixes of the last `days` UTC days, newest first. Pure, for the self-test. */
+export function guardrailListings(days, now) {
+  const n = Math.min(MAX_GUARDRAIL_DAYS, Math.max(1, Math.round(Number(days) || 7)));
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+    out.push(`${GUARDRAIL_PREFIX}${dayOf(d)}/`);
+  }
+  return out;
+}
+
+/** Only a guardrail stop's frames file, as a plain key. Pure, for the self-test. */
+export function isGuardrailFramesKey(key) {
+  return (
+    typeof key === "string" &&
+    key.length < 300 &&
+    /^_monitor\/guardrail\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]+\.frames\.json$/.test(key) &&
+    !key.includes("..")
+  );
+}
+
+async function collectGuardrail(env, days) {
+  const keys = [];
+  for (const prefix of guardrailListings(days, new Date())) {
+    keys.push(...(await listKeys(env, { prefix, startAfter: undefined })).filter((k) => !k.endsWith(".frames.json")));
+  }
+  const notes = [];
+  const stops = (
+    await Promise.all(
+      keys.slice(0, 200).map(async (key) => {
+        try {
+          const res = await s3Get(env, key);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const entry = JSON.parse(await res.text());
+          const framesKey = isGuardrailFramesKey(entry?.framesKey) ? entry.framesKey : key.replace(/\.json$/, ".frames.json");
+          return { ...entry, key, framesKey };
+        } catch (err) {
+          notes.push(`${key}: ${err.message}`);
+          return null;
+        }
+      }),
+    )
+  )
+    .filter(Boolean)
+    .sort((a, b) => (b.at || 0) - (a.at || 0));
+  const doc = { generatedAt: new Date().toISOString(), days: guardrailListings(days, new Date()).length, stops };
+  if (notes.length) doc.warnings = notes;
+  return doc;
+}
+
 async function listKeys(env, { prefix, startAfter }) {
   const keys = [];
   let token = null;
@@ -347,7 +409,9 @@ export default {
     if (url.pathname === "/health") {
       return json({ ok: configured && !!env.SESSION_SECRET, bucket: env.MONITOR_BUCKET || null, auth: !!env.SESSION_SECRET });
     }
-    if (url.pathname !== "/clips" && url.pathname !== "/clipbytes") return json({ error: "not found" }, 404);
+    if (!["/clips", "/clipbytes", "/guardrail", "/guardrail/frames"].includes(url.pathname)) {
+      return json({ error: "not found" }, 404);
+    }
 
     const m = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
     const actor = m ? await verifyToken(m[1], env.SESSION_SECRET) : null;
@@ -373,6 +437,25 @@ export default {
           "cache-control": "private, max-age=600",
           ...(res.headers.get("content-length") ? { "content-length": res.headers.get("content-length") } : {}),
         },
+      });
+    }
+
+    // Guardrail stops: the list (summaries), and one stop's frames.
+    if (url.pathname === "/guardrail") {
+      try {
+        return json(await collectGuardrail(env, url.searchParams.get("days")));
+      } catch (err) {
+        return json({ error: `Could not read the guardrail stops: ${err.message}` }, 502);
+      }
+    }
+    if (url.pathname === "/guardrail/frames") {
+      const key = url.searchParams.get("key") || "";
+      if (!isGuardrailFramesKey(key)) return json({ error: "not a guardrail frames file" }, 400);
+      const res = await s3Get(env, key);
+      if (!res.ok) return json({ error: `frames read failed (S3 ${res.status})` }, res.status === 404 ? 404 : 502);
+      return new Response(res.body, {
+        status: 200,
+        headers: { ...cors, "content-type": "application/json", "cache-control": "private, max-age=3600" },
       });
     }
 
