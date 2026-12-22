@@ -39,6 +39,7 @@ import {
   Cpu,
   Gauge,
   Hand,
+  Workflow,
 } from "lucide-react";
 import { BarRows, BatteryMeter, Donut } from "../components/StationCharts";
 import { StationPowerPanel, useStationTelemetry, type StationTelemetryState } from "../components/StationTelemetry";
@@ -57,6 +58,9 @@ import {
   heartbeatAgeMs,
   isRecording,
   notInBucket,
+  pipelineSummary,
+  SAVE_TARGET_S,
+  UPLOAD_TARGET_S,
   LATE_AFTER_MS,
   LOW_RECORDING_HOURS,
   platformLabel,
@@ -659,6 +663,7 @@ function StationDetail({
             <StorageChip storage={station.storage} />
             <Battery battery={station.battery} />
           </div>
+          <PipelinePanel station={station} />
           <Collected station={station} />
           <Section title="Daily yield">
             {lib?.days?.length ? <YieldBars days={lib.days} /> : <Empty>No recordings yet</Empty>}
@@ -748,6 +753,95 @@ function StationDetail({
       <div className="rounded-lg border border-border bg-input/40 p-3">
         <StationPowerPanel stationId={station.stationId} telemetry={telemetry} />
       </div>
+    </div>
+  );
+}
+
+/** Recording -> saved -> in S3 against the targets: a take saved within
+ * SAVE_TARGET_S of Stop, and in the bucket within UPLOAD_TARGET_S. */
+function PipelinePanel({ station }: { station: StationHeartbeat }) {
+  const p = pipelineSummary(station);
+  // Recorders before 2026-12-10 report none of this.
+  if (!p.takes && p.oldestWaitingS === null && !p.lag) return null;
+  const toneBy = (v: number | null, target: number): LoadTone =>
+    v === null ? "dim" : v <= target ? "ok" : v <= 3 * target ? "warn" : "err";
+  const live = p.medianLiveShare;
+  return (
+    <Collapsible title="Pipeline · against targets" icon={<Workflow size={13} />} defaultOpen>
+      <dl className="flex flex-col gap-1">
+        <TargetRow
+          label="Saved after Stop"
+          value={p.medianAfterStopS === null ? "—" : `${formatDuration(p.medianAfterStopS)} median`}
+          sub={p.lastAfterStopS === null ? undefined
+            : `last ${formatDuration(p.lastAfterStopS)} · worst ${formatDuration(p.maxAfterStopS)} · ${p.takes} take${p.takes === 1 ? "" : "s"}`}
+          target={`≤ ${SAVE_TARGET_S} s`}
+          tone={toneBy(p.medianAfterStopS, SAVE_TARGET_S)}
+          hint="From Stop until both MP4s are verified: what the operator waits before the report and the next take."
+        />
+        <TargetRow
+          label="Encoded while recording"
+          value={live === null ? "—" : `${Math.round(live * 100)}%`}
+          sub={p.medianJoinS === null ? undefined : `join ${formatDuration(p.medianJoinS)}${p.mux ? ` · ${p.mux}` : ""}`}
+          target="100%"
+          tone={live === null ? "dim" : live >= 0.95 ? "ok" : live >= 0.7 ? "warn" : "err"}
+          hint="Share of the take's parts encoded during the take; the rest is encoded after Stop. The join writes the MP4s: one pass (reserved) or twice (faststart)."
+        />
+        {p.released > 0 && (
+          <TargetRow label="Let go before saved" value={`${p.released} of ${p.takes}`} target="0" tone="warn"
+            hint="The station was released (a configured cap, or a stuck conversion) and the take finished in the background." />
+        )}
+        {p.failed > 0 && (
+          <TargetRow label="Saving failed" value={`${p.failed} of ${p.takes}`} target="0" tone="err"
+            hint="The MP4s did not verify; the take's JPEG parts are kept on the recorder for repair." />
+        )}
+        <TargetRow
+          label="Oldest take waiting to upload"
+          value={p.oldestWaitingS === null ? "none" : formatDuration(p.oldestWaitingS)}
+          target="≤ 2 h"
+          tone={p.oldestWaitingS === null ? "ok" : toneBy(p.oldestWaitingS, UPLOAD_TARGET_S)}
+          hint="Since it was queued, which is once it was saved."
+        />
+        <TargetRow
+          label="Queued → in S3, last 24 h"
+          value={p.lag ? `${formatDuration(p.lag.p50S)} median` : "—"}
+          sub={p.lag ? `worst ${formatDuration(p.lag.maxS)} · ${p.lag.takes} take${p.lag.takes === 1 ? "" : "s"}` : undefined}
+          target="≤ 2 h"
+          tone={p.lag ? toneBy(p.lag.maxS, UPLOAD_TARGET_S) : "dim"}
+        />
+        <TargetRow
+          label="Upload rate"
+          value={p.rateMBps === null ? "—" : `${p.rateMBps.toFixed(1)} MB/s`}
+          sub={p.streams === null ? undefined : `${p.streams} stream${p.streams === 1 ? "" : "s"} now`}
+          hint="Average over the last ~10 minutes, to the bucket in Oregon."
+        />
+        <TargetRow
+          label="Recorded, last 24 h"
+          value={formatBytes(p.recorded24hBytes)}
+          sub={p.owedBytes === null ? undefined : `${formatBytes(p.owedBytes)} still to upload`}
+        />
+      </dl>
+    </Collapsible>
+  );
+}
+
+function TargetRow({ label, value, sub, target, tone = "ok", hint }: {
+  label: string;
+  value: string;
+  sub?: string;
+  target?: string;
+  tone?: LoadTone;
+  hint?: string;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 py-0.5 text-sm" title={hint}>
+      <dt className="min-w-0 text-text-muted">
+        {label}
+        {target && <span className="block text-xs text-text-dim">target {target}</span>}
+      </dt>
+      <dd className="flex-shrink-0 text-right tabular-nums">
+        <span className={LOAD_TEXT[tone]}>{value}</span>
+        {sub && <span className="block text-xs text-text-dim">{sub}</span>}
+      </dd>
     </div>
   );
 }
