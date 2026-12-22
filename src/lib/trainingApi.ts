@@ -63,6 +63,20 @@ export function recordPass(p: {
   });
 }
 
+/**
+ * Which of your courses are finished, as this bundle works it out. Stations
+ * read it from the registry and keep someone whose required courses are not
+ * all "done" from recording, so it is sent whenever your training loads or a
+ * lesson is passed (the Worker writes only when something changed).
+ */
+export function reportCourseStates(courses: Record<string, string>): Promise<{ ok: true; changed: boolean }> {
+  return registryRequest("/training/status", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ courses }),
+  });
+}
+
 export function fetchTeamTraining(): Promise<{ people: TeamPerson[]; projects: TrainingProject[] }> {
   return registryRequest("/training/team");
 }

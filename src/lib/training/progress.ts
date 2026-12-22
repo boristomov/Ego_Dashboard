@@ -53,6 +53,11 @@ export function allCourses(projects: TrainingProject[]): Course[] {
   return [BASICS, QUALITY, ...projects.map(projectCourse)];
 }
 
+/** Each course's state by id: what the stations go by (see reportCourseStates). */
+export function courseStates(courses: Course[], passes: Passes | undefined): Record<string, CourseState> {
+  return Object.fromEntries(courses.map((c) => [c.id, courseProgress(c, passes).state]));
+}
+
 export function courseById(courses: Course[], id: string): Course | undefined {
   return courses.find((c) => c.id === id);
 }

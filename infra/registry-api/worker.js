@@ -1186,7 +1186,11 @@ async function readAckDocs(env, stations) {
 //   _registry/training.json  {schemaVersion, generatedAt, people: {<key>: {
 //     key, operatorId, accountId, name, role, updatedAt,
 //     lessons: {"<courseId>/<lessonId>": {at, version, correct, total, attempts}},
+//     courses: {"<courseId>": "done" | "review" | "started" | "todo"}, coursesAt,
 //     resets: [{courseId, by, at}]}}}
+//
+// `courses` is what the person's own dashboard worked out from the lessons
+// (see applyTrainingStatus); stations read it to lock out unfinished people.
 //
 // A person is keyed by their Staff id (an operator account, or a Lead or Dev
 // linked to Staff), else by their account ("acct:<id>"). Everyone records only
@@ -1299,8 +1303,51 @@ export function applyTrainingReset(doc, key, courseId, actor, nowIso) {
   );
   const cleared = Object.keys(person.lessons || {}).length - Object.keys(lessons).length;
   const resets = [...(person.resets || []), { courseId: courseId ?? null, by: actor, at: nowIso }].slice(-50);
-  const people = { ...doc.people, [key]: { ...person, lessons, resets, updatedAt: nowIso } };
+  // The finished-course list goes with the passes, so a station locks at once
+  // instead of waiting for the person to open the dashboard.
+  const courses = Object.fromEntries(Object.entries(person.courses || {}).filter(([id]) => courseId != null && id !== courseId));
+  const people = { ...doc.people, [key]: { ...person, lessons, courses, resets, updatedAt: nowIso } };
   return { doc: { ...doc, schemaVersion: 1, generatedAt: nowIso, people }, cleared };
+}
+
+// Which courses a person has finished, as their own dashboard worked it out:
+// the lessons and their versions live in the bundle, so only it can tell a
+// finished course from one with a lesson to review. Stations read
+// people[<Staff id>].courses and keep someone whose required courses are not
+// all "done" from recording (EgoRec backend/app/training_gate.py).
+export const TRAINING_COURSE_STATES = ["done", "review", "started", "todo"];
+const TRAINING_MAX_COURSES = 60;
+
+/** Store the caller's course states. Pure, for the tests; `doc` is null when nothing changed. */
+export function applyTrainingStatus(doc, who, operator, body, nowIso) {
+  const raw = body?.courses;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new HttpError(400, "courses must be an object of courseId: state");
+  // An id or state this Worker does not know is skipped, not refused: one odd
+  // project must not stop everyone else's progress reaching the stations.
+  const courses = Object.fromEntries(
+    Object.entries(raw)
+      .filter(([id, state]) => TRAINING_COURSE_RE.test(id) && TRAINING_COURSE_STATES.includes(state))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(0, TRAINING_MAX_COURSES),
+  );
+  const key = trainingKey(who);
+  const prev = doc.people?.[key];
+  if (prev && JSON.stringify(prev.courses || {}) === JSON.stringify(courses)) return { doc: null, person: prev };
+  const people = { ...(doc.people || {}) };
+  if (!prev && Object.keys(people).length >= TRAINING_MAX_PEOPLE) throw new HttpError(507, "training store is full");
+  people[key] = {
+    key,
+    lessons: {},
+    ...prev,
+    operatorId: who.op || null,
+    accountId: who.sub,
+    name: operator?.name || prev?.name || who.name || who.sub,
+    role: who.role,
+    updatedAt: nowIso,
+    courses,
+    coursesAt: nowIso,
+  };
+  return { doc: { ...doc, schemaVersion: 1, generatedAt: nowIso, people }, person: people[key] };
 }
 
 /**
@@ -1383,6 +1430,7 @@ async function casTraining(env, mutate) {
   for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
     const { doc, etag } = await readTraining(env);
     const { next, result } = mutate(doc);
+    if (next === null) return result; // nothing changed: no write
     const put = await writeRegistry(env, next, etag, key);
     if (put.ok) return result;
     lastStatus = put.status;
@@ -2619,6 +2667,18 @@ export default {
           return { next: r.doc, result: r };
         });
         return json({ ok: true, pass: result.pass, lessons: result.person.lessons }, 200, cors);
+      }
+      if (path === "/training/status" && request.method === "POST") {
+        requireRole(who, TRAINING_TRACKED_ROLES);
+        const body = await request.json().catch(() => null);
+        if (!body) return json({ error: "body is not valid JSON" }, 400, cors);
+        const { registry } = await readRegistry(env);
+        const operator = who.op ? registry.operators.find((o) => o.id === who.op) || null : null;
+        const result = await casTraining(env, (doc) => {
+          const r = applyTrainingStatus(doc, who, operator, body, new Date().toISOString());
+          return { next: r.doc, result: r };
+        });
+        return json({ ok: true, changed: result.doc !== null, courses: result.person.courses || {} }, 200, cors);
       }
       if (path === "/training/team" && request.method === "GET") {
         requireRole(who, ["dev", "lead"]);
