@@ -487,7 +487,8 @@ const narration: Lesson = {
   title: t("Narration and audio", "解说与音频"),
   summary: t("When your voice is recorded, how to narrate, and what never to say.", "什么时候录你的声音、怎样解说，以及绝对不能说的内容。"),
   minutes: 4,
-  version: "1",
+  // 2: narration added later needs pauses between steps.
+  version: "2",
   steps: [
     {
       title: t("Is audio on?", "音频开着吗？"),
@@ -500,6 +501,11 @@ const narration: Lesson = {
         t(
           "When audio is off there is no mic check and narration is added after recording: you don't have to talk. Still never say a name.",
           "音频关闭时没有麦克风检查，解说会在录制后补充：你不需要说话。但仍然不能说出任何姓名。",
+        ),
+        // New wording is English only (the Chinese view shows it in English).
+        t(
+          "Narration added later still needs room: finish a step, pause for a moment, then start the next. The words go into those pauses; if your hands never stop, there is no moment to say what happened.",
+          "",
         ),
       ],
       screen: [{ where: t("Settings", "设置"), text: t("Off: no mic, no mic check. Narration is added after capture.", "关闭：不录麦克风，不做麦克风检查。解说在录制后补充。") }],
@@ -768,9 +774,10 @@ const uploads: Lesson = {
 const goodTakes: Lesson = {
   id: "good-takes",
   title: t("Good takes and getting help", "合格的录制与求助"),
-  summary: t("The shape of a usable take, privacy, OK vs DEGRADED, and who to tell.", "可用录制的结构、隐私、OK 与 DEGRADED，以及该告诉谁。"),
+  summary: t("The shape of a usable take, privacy, what to do if the video freezes, and who to tell.", ""),
   minutes: 4,
-  version: "1",
+  // 2: frame drops are no longer taught (the station is the team's job), only reporting a freeze.
+  version: "2",
   steps: [
     {
       title: t("The shape of a good take", "合格录制的结构"),
@@ -799,19 +806,13 @@ const goodTakes: Lesson = {
       warn: t("One slip rejects the whole clip.", "出现一次，整段视频就会被拒收。"),
     },
     {
-      title: t("OK or DEGRADED", "OK 还是 DEGRADED"),
-      visual: { id: "take-report" },
+      title: t("If the video freezes", ""),
       body: [
         t(
-          "After each take the report shows frames, average fps, dropped frames and the longest gap. A take that lost no frames is OK; one that did is “DEGRADED – N frames lost”.",
-          "每段结束后，报告会显示帧数、平均帧率、丢帧和最长间隔。没有丢帧的是 OK；丢了帧的是“DEGRADED – 丢失 N 帧”。",
-        ),
-        t(
-          "Lost frames are usually the station, not you. Tell your Lead with the take time, and keep recording unless it repeats.",
-          "丢帧通常是工作站的问题，不是你的问题。把录制时间告诉主管，除非反复出现，否则继续录制。",
+          "If the picture freezes, stutters or anything else looks wrong during a take, tell your Lead: say what you were doing and when it happened.",
+          "",
         ),
       ],
-      screen: [{ where: t("During a take", "录制中"), text: t("⚠ Frame gap exceeded 40ms — Consider stopping.", "⚠ 帧间隔超过 40ms——建议停止。") }],
       tip: t(
         "On egodash, My performance shows which of your takes were accepted and why not: wrong length, too dark, head moved too fast, hands out of view, no narration.",
         "在 egodash 的“我的表现”里可以看到哪些录制被接受，以及没被接受的原因：时长不对、太暗、头转太快、双手不在画面内、没有解说。",
@@ -833,14 +834,14 @@ const goodTakes: Lesson = {
   ],
   quiz: [
     {
-      q: t("The take report says “DEGRADED – 12 frames lost”.", "录制报告显示“DEGRADED – 丢失 12 帧”。"),
+      q: t("The picture freezes for a moment during a take.", ""),
       options: [
         t("Delete the take", "删除这一段"),
-        t("Tell your Lead with the take time; keep recording unless it repeats", "把录制时间告诉主管；除非反复出现，否则继续录"),
+        t("Tell your Lead what you were doing and when it happened", ""),
         t("Pull the battery", "拔掉电池"),
       ],
       answer: 1,
-      why: t("Lost frames are usually the station; the Lead tracks it.", "丢帧通常是工作站的问题，由主管跟进。"),
+      why: t("What you were doing and when is how the team finds the cause.", ""),
     },
     {
       q: t("Someone walked into the shot mid-take. What do you do?", "录制中有人走进了画面，你怎么做？"),

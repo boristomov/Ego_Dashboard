@@ -245,15 +245,13 @@ export function ruleLines(r: ProjectRules): T[] {
     out.push(t(`Takes are ${l.en} long`, `每段时长${l.zh}`));
   }
   if (r.narration === "live") out.push(t("Narrate live while you work", "边做边现场解说"));
-  if (r.narration === "post") out.push(t("Narration is added after recording", "解说在录制后补充"));
+  if (r.narration === "post") out.push(t("Narration is added after recording: pause between steps", ""));
   if (r.narration === "none") out.push(t("No narration", "无需解说"));
   if (r.audio === "required") out.push(t("Audio must be recorded", "必须录音"));
   if (r.audio === "off") out.push(t("No audio is recorded", "不录音"));
   if (r.handsInFrameMinPct != null) out.push(t(`Hands in view at least ${r.handsInFrameMinPct}% of the take`, `至少 ${r.handsInFrameMinPct}% 的时间双手在画面内`));
   if (r.maxFastRotationPct != null) out.push(t(`Fast head turns at most ${r.maxFastRotationPct}% of the take`, `快速转头不超过 ${r.maxFastRotationPct}% 的时间`));
   if (r.brightness) out.push(t(`Brightness ${r.brightness.min ?? 0}–${r.brightness.max ?? 255}`, `亮度 ${r.brightness.min ?? 0}–${r.brightness.max ?? 255}`));
-  if (r.maxDropPct != null) out.push(t(`At most ${r.maxDropPct}% dropped frames`, `丢帧不超过 ${r.maxDropPct}%`));
-  if (r.maxGapMs != null) out.push(t(`No freeze over ${r.maxGapMs / 1000} s`, `画面停顿不超过 ${r.maxGapMs / 1000} 秒`));
   if (r.resolution || r.fps?.length) {
     const res = r.resolution === "HD1080" ? "1920×1080" : r.resolution || "";
     const fps = r.fps?.length ? `${r.fps.join("/")} fps` : "";
@@ -368,18 +366,43 @@ function voiceLesson(p: TrainingProject): Lesson | null {
         ),
       );
     }
-  } else {
-    const post = narration === "post";
+  } else if (narration === "post") {
+    // New wording is English only (the Chinese view shows it in English).
     steps.push({
-      title: post ? t("Narration is added later", "解说在录制后补充") : t("No narration", "无需解说"),
+      title: t("Narration is added later: leave room for it", ""),
+      visual: { id: "narration-gaps" },
+      body: [
+        t(
+          `Narration is still part of every ${p.name} take, even when the station records no audio. It is added after recording: someone watches your video and says what you did, step by step.`,
+          "",
+        ),
+        t(
+          "The words go into the short moments between your actions. Finish a step, pause for a moment, then start the next one. If your hands never stop, there is no moment to say what happened.",
+          "",
+        ),
+        audio === "off"
+          ? t("You don't need to talk during takes. The station records no audio for this project, and there is no mic check.", "")
+          : t("You don't need to talk during takes. The station may still record sound: keep the place quiet (no music or TV).", ""),
+      ],
+      doList: [t("Finish an action, pause for a moment, then start the next.", "")],
+      dontList: [t("Don't run one step straight into the next without a break.", "")],
+      warn: t("Still never say a name, and never read papers or screens aloud.", "仍然不能说出任何姓名，也不要朗读纸张或屏幕上的内容。"),
+    });
+    quiz.push(
+      q(
+        `${p.id}-narr`,
+        t(`${p.name} narration is added after recording. What does that ask of you during a take?`, ""),
+        t("Pause for a moment after each step, so there is room to say what happened", ""),
+        [t("Nothing: keep your hands moving from start to end", ""), t("Stop the take after every step", "")],
+        t("The words are added over your video later, and they only fit in the pauses between actions.", ""),
+      ),
+    );
+  } else {
+    steps.push({
+      title: t("No narration", "无需解说"),
       visual: { id: "audio-off", params },
       body: [
-        post
-          ? t(
-              `${p.name} adds narration after recording. You don't need to talk during takes.`,
-              `${p.name} 的解说在录制后补充。录制时你不需要说话。`,
-            )
-          : t(`${p.name} takes have no narration. You don't need to talk during takes.`, `${p.name} 的录制不需要解说。录制时你不需要说话。`),
+        t(`${p.name} takes have no narration. You don't need to talk during takes.`, `${p.name} 的录制不需要解说。录制时你不需要说话。`),
         audio === "off"
           ? t("The station records no audio for this project, and there is no mic check.", "本项目工作站不录音，也没有麦克风检查。")
           : t("The station may still record sound: keep the place quiet (no music or TV).", "工作站仍可能录音：保持环境安静（不要放音乐或开电视）。"),
@@ -390,7 +413,7 @@ function voiceLesson(p: TrainingProject): Lesson | null {
       q(
         `${p.id}-narr`,
         t(`Do you narrate during a ${p.name} take?`, `${p.name} 录制时需要解说吗？`),
-        post ? t("No, narration is added after recording", "不需要，解说在录制后补充") : t("No, this project has no narration", "不需要，本项目无需解说"),
+        t("No, this project has no narration", "不需要，本项目无需解说"),
         [t("Yes, one sentence every 8–10 seconds", "需要，每 8 到 10 秒一句"), t("Only when the Lead watches", "只在主管看着时")],
         t("Follow the project's rule; names are never allowed either way.", "按项目规则执行；无论哪种都不能说出姓名。"),
       ),
@@ -399,9 +422,15 @@ function voiceLesson(p: TrainingProject): Lesson | null {
   return {
     id: "voice",
     title: t("Narration and audio", "解说与音频"),
-    summary: narration === "live" ? t("This project is narrated live.", "本项目需要现场解说。") : t("Whether you talk during takes.", "录制时是否需要说话。"),
+    summary:
+      narration === "live"
+        ? t("This project is narrated live.", "本项目需要现场解说。")
+        : narration === "post"
+          ? t("Narration is added later: pause between steps to leave room for it.", "")
+          : t("Whether you talk during takes.", "录制时是否需要说话。"),
     minutes: 2,
-    version: `1.${fingerprint([audio, narration])}`,
+    // 2: added-later narration now asks for pauses between steps.
+    version: `${narration === "post" ? 2 : 1}.${fingerprint([audio, narration])}`,
     steps,
     quiz,
   };
@@ -470,7 +499,7 @@ function handsLesson(p: TrainingProject): Lesson | null {
 }
 
 function pictureLesson(p: TrainingProject): Lesson | null {
-  const { brightness, maxDropPct, maxGapMs, calibrationMaxAgeH, imuMinPct } = p.rules;
+  const { brightness, maxDropPct, maxGapMs, calibrationMaxAgeH } = p.rules;
   if (!brightness && maxDropPct == null && maxGapMs == null && calibrationMaxAgeH == null) return null;
   const steps: Step[] = [];
   const quiz: Question[] = [];
@@ -497,38 +526,26 @@ function pictureLesson(p: TrainingProject): Lesson | null {
       ),
     );
   }
-  if (maxDropPct != null || maxGapMs != null) {
+  const smooth = maxDropPct != null || maxGapMs != null;
+  if (smooth) {
+    // Smooth video is the station's job, not the operator's: no numbers to
+    // learn, only what to report. New wording is English only.
     steps.push({
-      title: t("Smooth video", "流畅的视频"),
-      visual: { id: "rule-frames", params: { drop: maxDropPct ?? null, gap: maxGapMs ?? null } },
+      title: t("If the video freezes", ""),
       body: [
         t(
-          [
-            maxDropPct != null ? `At most ${maxDropPct}% of frames may be dropped in each eye.` : "",
-            maxGapMs != null ? `The video may never freeze for more than ${maxGapMs / 1000} s.` : "",
-            imuMinPct != null ? `The motion sensor must record at least ${imuMinPct}% of its samples.` : "",
-          ]
-            .filter(Boolean)
-            .join(" "),
-          [
-            maxDropPct != null ? `每只眼的丢帧不能超过 ${maxDropPct}%。` : "",
-            maxGapMs != null ? `画面停顿不能超过 ${maxGapMs / 1000} 秒。` : "",
-            imuMinPct != null ? `运动传感器至少要记录 ${imuMinPct}% 的数据。` : "",
-          ].join(""),
-        ),
-        t(
-          "These depend on the station, not on you. A take report that says DEGRADED, or a “frame gap” warning, goes to your Lead with the take time.",
-          "这些取决于工作站，而不是你。录制报告显示 DEGRADED 或出现“帧间隔”警告时，把录制时间告诉主管。",
+          "If the picture freezes, stutters or anything else looks wrong during a take, tell your Lead: say what you were doing and when it happened.",
+          "",
         ),
       ],
     });
     quiz.push(
       q(
-        `${p.id}-frames`,
-        t("Three takes in a row say “DEGRADED – frames lost”.", "连续三段都显示“DEGRADED – 丢帧”。"),
-        t("Tell your Lead, with the take times", "告诉主管，并说明录制时间"),
-        [t("Record faster", "录快一点"), t("Delete them", "删掉它们")],
-        t("Repeated lost frames mean the station needs attention.", "反复丢帧说明工作站需要检查。"),
+        `${p.id}-freeze`,
+        t("The picture in your glasses freezes for a moment during a take.", ""),
+        t("Tell your Lead what you were doing and when it happened", ""),
+        [t("Say nothing, it fixes itself", ""), t("Delete the take", "")],
+        t("What you were doing and when is how the team finds the cause.", ""),
       ),
     );
   }
@@ -547,9 +564,10 @@ function pictureLesson(p: TrainingProject): Lesson | null {
   return {
     id: "picture",
     title: t("Picture quality", "画面质量"),
-    summary: t("Brightness, smooth video and calibration.", "亮度、流畅度和校准。"),
+    summary: t("Brightness, calibration, and what to do if the video freezes.", ""),
     minutes: 2,
-    version: `1.${fingerprint([brightness, maxDropPct, maxGapMs, calibrationMaxAgeH, imuMinPct])}`,
+    // 2: frame-drop limits are no longer taught, only reporting a freeze.
+    version: `2.${fingerprint([brightness, smooth, calibrationMaxAgeH])}`,
     steps,
     quiz,
   };

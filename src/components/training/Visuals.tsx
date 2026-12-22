@@ -28,7 +28,8 @@ const C = {
 type Ctx = { lang: Lang; L: (en: string, zh: string) => string };
 
 export function TrainingVisual({ visual, lang, project }: { visual: Visual; lang: Lang; project?: TrainingProject }) {
-  const L = (en: string, zh: string) => (lang === "zh" ? zh : en);
+  // English where a picture has no Chinese text (new wording is English only).
+  const L = (en: string, zh: string) => (lang === "zh" && zh ? zh : en);
   const ctx: Ctx = { lang, L };
   const p = visual.params || {};
   const num = (k: string, d: number) => (typeof p[k] === "number" ? (p[k] as number) : d);
@@ -59,14 +60,14 @@ export function TrainingVisual({ visual, lang, project }: { visual: Visual; lang
       return <HeadMotion {...ctx} />;
     case "narration":
       return <Narration {...ctx} />;
+    case "narration-gaps":
+      return <NarrationGaps {...ctx} />;
     case "audio-off":
       return <AudioOff {...ctx} audio={String(p.audio || "off")} narration={String(p.narration || "post")} />;
     case "stop-cancel":
       return <StopCancel {...ctx} />;
     case "processing":
       return <Processing {...ctx} />;
-    case "take-report":
-      return <TakeReport {...ctx} />;
     case "feedback":
       return <Feedback {...ctx} />;
     case "upload":
@@ -88,8 +89,6 @@ export function TrainingVisual({ visual, lang, project }: { visual: Visual; lang
       return <Donut {...ctx} pct={num("pct", 15)} good={false} title={L("fast head turns", "快速转头")} sub={L("most of the take: > 100°/s", "整段最多：> 100°/秒")} />;
     case "rule-brightness":
       return <Light {...ctx} min={num("min", 40)} max={num("max", 225)} />;
-    case "rule-frames":
-      return <RuleFrames {...ctx} drop={typeof p.drop === "number" ? p.drop : null} gap={typeof p.gap === "number" ? p.gap : null} />;
     case "rule-breaks":
       return <RuleBreaks {...ctx} min={num("min", 15)} />;
     case "rule-card":
@@ -789,6 +788,47 @@ function AudioOff({ L, audio, narration }: Ctx & { audio: string; narration: str
   );
 }
 
+// Narration added after recording goes into the short pauses between steps:
+// with no pause there is nowhere to put the words.
+function NarrationGaps({ L }: Ctx) {
+  const words = [L("“I rinsed the plate.”", ""), L("“I put it on the rack.”", ""), L("“I wiped the counter.”", "")];
+  return (
+    <Svg h={250} label={L("Leave room for the words", "")}>
+      <Txt x={30} y={30} anchor="start" size={13} weight={700} color={C.ok}>
+        {L("Pause after each step: the words go there", "")}
+      </Txt>
+      {words.map((w, i) => {
+        const x = 30 + i * 172;
+        return (
+          <g key={i}>
+            <rect x={x} y={44} width={120} height={34} rx={8} fill={`${C.cyan}33`} stroke={C.cyan} />
+            <Txt x={x + 60} y={62} size={11} color={C.cyan} weight={600}>
+              {L(`step ${i + 1}`, "")}
+            </Txt>
+            <rect x={x + 124} y={44} width={40} height={34} rx={6} fill={`${C.ok}22`} stroke={C.ok} strokeDasharray="3 2" />
+            <Txt x={x + 144} y={96} size={10} color={C.ok}>
+              {L("pause", "")}
+            </Txt>
+            <Txt x={x + 164} y={116} size={10} color={C.text} anchor="end">
+              {w}
+            </Txt>
+          </g>
+        );
+      })}
+      <Txt x={30} y={160} anchor="start" size={13} weight={700} color={C.err}>
+        {L("Hands never stop: no room to say what happened", "")}
+      </Txt>
+      <rect x={30} y={174} width={500} height={34} rx={8} fill={`${C.err}22`} stroke={C.err} />
+      <Txt x={280} y={192} size={11} color="#fecaca" weight={600}>
+        {L("step 1 → step 2 → step 3 → …", "")}
+      </Txt>
+      <Txt x={280} y={232} size={11} color={C.muted}>
+        {L("Narration is added over your video after recording, even when no audio is recorded", "")}
+      </Txt>
+    </Svg>
+  );
+}
+
 function StopCancel({ L }: Ctx) {
   return (
     <Svg h={290} label={L("Stop, never Cancel", "按停止，不要取消")}>
@@ -851,49 +891,6 @@ function Processing({ L }: Ctx) {
       <Txt x={155} y={206} size={12} color={C.muted}>
         {L("You can keep working meanwhile", "处理期间可以继续工作")}
       </Txt>
-    </Svg>
-  );
-}
-
-function TakeReport({ L }: Ctx) {
-  const card = (x: number, ok: boolean) => {
-    const c = ok ? C.ok : C.warn;
-    const tiles = [
-      { k: L("Avg FPS", "平均帧率"), v: ok ? "59.9" : "59.6", c: C.ok },
-      { k: L("Dropped", "丢帧"), v: ok ? "0" : "12", c: ok ? C.ok : C.warn },
-      { k: L("Max gap", "最大间隔"), v: ok ? "17 ms" : "214 ms", c: ok ? C.ok : C.warn },
-    ];
-    return (
-      <g>
-        <Box x={x} y={20} w={250} h={196} stroke={`${c}aa`} />
-        <Txt x={x + 16} y={44} anchor="start" size={13} weight={700}>
-          {L("Recording complete", "录制完成")}
-        </Txt>
-        <Txt x={x + 16} y={64} anchor="start" size={11} color={C.ok}>
-          {L("✓ Saved to disk", "✓ 已保存")}
-        </Txt>
-        {tiles.map((tl, i) => (
-          <g key={i}>
-            <rect x={x + 12 + i * 78} y={82} width={70} height={56} rx={8} fill={C.panel2} stroke={C.border} />
-            <Txt x={x + 47 + i * 78} y={100} size={10} color={C.muted}>
-              {tl.k}
-            </Txt>
-            <Txt x={x + 47 + i * 78} y={122} size={15} color={tl.c} weight={700} mono>
-              {tl.v}
-            </Txt>
-          </g>
-        ))}
-        <Pill x={x + 125} y={172} w={ok ? 70 : 220} text={ok ? "OK" : L("DEGRADED – 12 frames lost", "DEGRADED – 丢失 12 帧")} color={c} filled size={ok ? 13 : 11} />
-        <Txt x={x + 125} y={202} size={11} color={C.muted}>
-          {ok ? L("no frames lost", "没有丢帧") : L("tell your Lead the take time", "把录制时间告诉主管")}
-        </Txt>
-      </g>
-    );
-  };
-  return (
-    <Svg h={236} label={L("OK and DEGRADED takes", "OK 和 DEGRADED 录制")}>
-      {card(20, true)}
-      {card(290, false)}
     </Svg>
   );
 }
@@ -1203,33 +1200,6 @@ function Donut({ L, pct, good, title, sub }: Ctx & { pct: number; good: boolean;
   );
 }
 
-function RuleFrames({ L, drop, gap }: Ctx & { drop: number | null; gap: number | null }) {
-  return (
-    <Svg h={200} label={L("Smooth video", "流畅的视频")}>
-      {Array.from({ length: 30 }).map((_, i) => {
-        const missing = i === 9 || i === 21;
-        return <rect key={i} x={40 + i * 16} y={40} width={12} height={40} rx={2} fill={missing ? "none" : `${C.cyan}55`} stroke={missing ? C.err : C.cyan} strokeDasharray={missing ? "3 2" : undefined} />;
-      })}
-      <Txt x={40 + 9 * 16 + 6} y={96} size={11} color="#fecaca">
-        {L("lost", "丢失")}
-      </Txt>
-      {drop != null && (
-        <Txt x={160} y={136} size={14} weight={700} color={C.ok}>
-          {L(`≤ ${drop}% dropped per eye`, `每只眼丢帧 ≤ ${drop}%`)}
-        </Txt>
-      )}
-      {gap != null && (
-        <Txt x={410} y={136} size={14} weight={700} color={C.ok}>
-          {L(`no freeze over ${gap / 1000} s`, `停顿不超过 ${gap / 1000} 秒`)}
-        </Txt>
-      )}
-      <Txt x={280} y={176} size={12} color={C.muted}>
-        {L("Mostly the station: report DEGRADED takes", "多数是工作站问题：报告 DEGRADED 的录制")}
-      </Txt>
-    </Svg>
-  );
-}
-
 function RuleBreaks({ L, min }: Ctx & { min: number }) {
   return (
     <Svg h={190} label={L("Resets and breaks", "准备与休息")}>
@@ -1289,7 +1259,7 @@ function RuleCard({ L, lang, project }: Ctx & { project?: TrainingProject }) {
           <rect x={20 + (i % 2) * 264} y={48 + Math.floor(i / 2) * 40} width={256} height={32} rx={8} fill={C.panel} stroke={C.border} />
           <circle cx={36 + (i % 2) * 264} cy={64 + Math.floor(i / 2) * 40} r={4} fill={C.accent} />
           <Txt x={48 + (i % 2) * 264} y={65 + Math.floor(i / 2) * 40} anchor="start" size={11.5}>
-            {lang === "zh" ? ln.zh : ln.en}
+            {(lang === "zh" && ln.zh) || ln.en}
           </Txt>
         </g>
       ))}
