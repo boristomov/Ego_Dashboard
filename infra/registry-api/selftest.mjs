@@ -46,6 +46,7 @@ import worker, {
   trainingProjects,
   applyTrainingPass,
   applyTrainingReset,
+  applyTrainingStatus,
   trainingTeam,
   welcomeEmail, accountWelcomeEmail,
   formatExpiry,
@@ -931,6 +932,25 @@ check("training: a reset clears one course or all, and is remembered", () => {
   rejects(() => applyTrainingReset(doc, "op-zz", "basics", "lead1", T0), 404, "nothing recorded");
 });
 
+check("training: course states are stored for the caller, a no-op is no write, a reset clears them", () => {
+  const who = { sub: "acct-ana", role: "operator", op: "op-a", name: "Ana" };
+  const empty = { schemaVersion: 1, people: {} };
+  const body = { courses: { quality: "started", basics: "done", "project:wirestock-my": "review", "Bad Id": "done", "project:lab": "finished" } };
+  const r = applyTrainingStatus(empty, who, TR_REG.operators[0], body, T0);
+  eq(r.doc.people["op-a"].courses, { basics: "done", "project:wirestock-my": "review", quality: "started" }, "unknown ids and states skipped, sorted");
+  eq([r.doc.people["op-a"].coursesAt, r.doc.people["op-a"].name, r.doc.people["op-a"].lessons], [T0, "Ana", {}], "stamped, named, no lessons yet");
+  eq(applyTrainingStatus(r.doc, who, null, body, T1).doc, null, "the same states again: nothing to write");
+  const passed = applyTrainingPass(r.doc, who, null, { courseId: "basics", lessonId: "a", version: "1", correct: 1, total: 1 }, T0).doc;
+  eq(passed.people["op-a"].courses.basics, "done", "a pass keeps the states");
+  const kept = applyTrainingStatus(passed, who, null, { courses: { basics: "done", quality: "done" } }, T1).doc.people["op-a"];
+  eq([Object.keys(kept.lessons), kept.courses], [["basics/a"], { basics: "done", quality: "done" }], "states replace states, lessons untouched");
+  const one = applyTrainingReset(passed, "op-a", "basics", "lead1", T1).doc.people["op-a"].courses;
+  eq(one, { "project:wirestock-my": "review", quality: "started" }, "a course reset drops that course's state");
+  eq(applyTrainingReset(passed, "op-a", null, "lead1", T1).doc.people["op-a"].courses, {}, "a full reset drops them all");
+  rejects(() => applyTrainingStatus(empty, who, null, { courses: ["basics"] }, T0), 400, "courses must be an object");
+  rejects(() => applyTrainingStatus(empty, who, null, {}, T0), 400, "courses must be an object");
+});
+
 check("training: the team view lists Staff with their requirements, then other accounts", () => {
   const doc = {
     people: {
@@ -999,6 +1019,17 @@ await checkAsync("training: routes for an operator, a client, a Lead and View as
     const reset = await (await post("/training/reset", { key: "op-a", courseId: "basics" }, lead)).json();
     eq(reset.cleared, 1, "Lead resets the course");
     eq(Object.keys((await (await call("/training")).json()).person.lessons), [], "cleared for Ana");
+    const st = await post("/training/status", { courses: { basics: "done", quality: "todo" } }, op);
+    eq([st.status, (await st.json()).changed], [200, true], "operator reports its course states");
+    const writes = n;
+    eq((await (await post("/training/status", { courses: { quality: "todo", basics: "done" } }, op)).json()).changed, false, "same states: unchanged");
+    eq(n, writes, "and nothing written");
+    const stored = JSON.parse(new TextDecoder().decode(store.get("_registry/training.json").body)).people["op-a"];
+    eq(stored.courses, { basics: "done", quality: "todo" }, "stations read people[<Staff id>].courses");
+    eq((await post("/training/status", { courses: { basics: "done" } }, client)).status, 403, "a client reports nothing");
+    eq((await post("/training/status", { courses: { basics: "done" } }, dev, asOp)).status, 403, "nor does View as");
+    await post("/training/reset", { key: "op-a", courseId: "basics" }, lead);
+    eq(JSON.parse(new TextDecoder().decode(store.get("_registry/training.json").body)).people["op-a"].courses, { quality: "todo" }, "a retake request clears the station's view of it");
   } finally {
     globalThis.fetch = realFetch;
   }
