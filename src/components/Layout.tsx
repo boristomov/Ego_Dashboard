@@ -120,18 +120,6 @@ export function Layout() {
           </NavLink>
         ))}
 
-        {/* Internal pipeline stages — team only. */}
-        {isTeam && (
-          <>
-            <div className="mt-4 px-3 text-[0.6rem] font-semibold uppercase tracking-[0.18em] text-text-dim">
-              Stages (soon)
-            </div>
-            <DisabledNav label="Collection" />
-            <DisabledNav label="Annotation review" />
-            <DisabledNav label="Delivery" />
-          </>
-        )}
-
         {/* Public visitors get a gentle nudge toward signing in. */}
         {!isTeam && role !== "client" && role !== "operator" && (
           <div className="mt-4 rounded-md border border-border bg-panel/60 px-3 py-3 text-[0.7rem] leading-relaxed text-text-muted">
@@ -425,18 +413,6 @@ function StaleLinksBanner({ generatedAt }: { generatedAt?: string | null }) {
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-function DisabledNav({ label }: { label: string }) {
-  return (
-    <div className="mx-3 flex cursor-not-allowed items-center gap-3 rounded-md px-3 py-2 text-[0.8rem] text-text-dim/80">
-      <span className="inline-block h-1.5 w-1.5 rounded-full bg-text-dim/50" />
-      {label}
-      <span className="ml-auto rounded-full bg-input px-1.5 py-0.5 text-[0.55rem] uppercase tracking-wider text-text-dim">
-        soon
-      </span>
     </div>
   );
 }
