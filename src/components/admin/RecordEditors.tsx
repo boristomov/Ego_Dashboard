@@ -20,8 +20,10 @@ import {
 import {
   ASSET_MECHANISMS,
   COLLECTION_SITES,
+  activeProjects,
   assignmentFor,
   describeTarget,
+  lastProjectFor,
   environmentsUsingAsset,
   nextOperatorCode,
   staffCodeProblem,
@@ -645,6 +647,17 @@ export function AssignmentEditor({
   );
   const current = assignmentFor(registry, target);
   const [taskId, setTaskId] = useState<string>(current?.taskId || tasks[0]?.id || "");
+  const projects = activeProjects(registry);
+  // undefined: not chosen here yet, so the target keeps the project it is on, or
+  // was last on. A save used to drop the project without a word, and the takes
+  // then missed their project's folder and its data browser.
+  const [pickedProject, setPickedProject] = useState<string | undefined>(undefined);
+  const projectId =
+    pickedProject ??
+    lastProjectFor(registry, target) ??
+    (projects.length === 1 ? projects[0].id : "");
+  const project = projects.find((p) => p.id === projectId);
+  const taskOutside = !!project?.taskIds?.length && !project.taskIds.includes(taskId);
   const [locked, setLocked] = useState(current?.locked ?? false);
   const [note, setNote] = useState("");
   const [query, setQuery] = useState("");
@@ -747,6 +760,22 @@ export function AssignmentEditor({
           )}
         </Field>
 
+        {projects.length > 0 && (
+          <Field label="Project" hint="Where the takes go in the data browser.">
+            <Pick
+              value={projectId}
+              onChange={setPickedProject}
+              options={[...projects.map((p) => ({ value: p.id, label: p.name })), { value: "", label: "No project" }]}
+            />
+          </Field>
+        )}
+        {projects.length > 0 && !projectId && (
+          <Note kind="warn">Without a project, these takes are not filed under any client's project.</Note>
+        )}
+        {taskOutside && (
+          <Note kind="warn">This task is not on {project?.name}'s task list.</Note>
+        )}
+
         <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-input/50 px-3 py-2.5">
           <input
             type="checkbox"
@@ -780,6 +809,7 @@ export function AssignmentEditor({
           void save({
             id: newId("as"),
             taskId,
+            ...(projectId ? { projectId } : {}),
             target,
             locked,
             note: note.trim() || undefined,
@@ -789,8 +819,8 @@ export function AssignmentEditor({
         onCancel={onClose}
         saving={saving}
         error={error}
-        disabled={!taskId || (target.kind === "operator" && !target.operatorId)}
-        disabledReason={!taskId ? "Pick a task" : undefined}
+        disabled={!taskId || taskOutside || (target.kind === "operator" && !target.operatorId)}
+        disabledReason={!taskId ? "Pick a task" : taskOutside ? "Pick a task from the project's list" : undefined}
       />
     </Modal>
   );

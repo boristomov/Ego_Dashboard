@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, compactIntegrity, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, compactIntegrity, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardMedia, earlyMeta, legacyChanged, metaSource, takeTurns, unseenReports, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -176,6 +176,10 @@ const req = (path, init = {}, token) =>
   check(e.checks_passed === false && e.upload === "pending" && e.qa.operator === "Ana" && e.source === "card", "verdict, upload, operator");
   const done = cardEntry("zz-test", { ...card, verdict: "ok", upload: "complete", files: [{ name: "left.mp4", size: 9 }, { name: "monitor_clip.webm", size: 3 }] }, "etag2");
   check(done.preview.endsWith("monitor_clip.webm") && done.files[0].label === "Left eye video" && done.checks_passed, "a complete card plays its preview");
+  const waiting = cardEntry("zz-test", card, "etag1", "t", new Set(["take.json", "monitor_clip.webm"]));
+  check(waiting.thumb === null && waiting.preview.endsWith("/monitor_clip.webm"), "no link to a thumbnail that has not arrived; the preview stands in");
+  const arrived = cardMedia(waiting, new Set(["take.json", "monitor_clip.webm", "thumb.jpg"]));
+  check(arrived.thumb.endsWith("/thumb.jpg") && cardMedia(arrived, new Set(["take.json", "monitor_clip.webm", "thumb.jpg"])) === null, "it appears once it is there");
   check(cardEntry("zz-test", { ...card, rawPrefix: "p/other/x/" }) === null, "a card from another project's folder is ignored");
   const gap = (ms, missing, capture) => ({ t: 70.1, ms, missing, capture, writer: missing - capture });
   const eyeI = { writtenFrames: 36789, expectedFrames: 37010, missingFrames: 221, missingPct: 0.597, missingCapture: 221, missingWriter: 0,
@@ -421,6 +425,29 @@ if (process.env.LIVE_DELETE === "1" && process.env.RAW_BUCKET) {
   const bad = legacyEntry("wirestock-my", "Washing Dishes/20261205_034804", objs(["left.mp4", "right.mp4", "metadata.json"]),
     { ...meta, quality_status: "DEGRADED – 166 frames lost", duration_seconds: 20 }, rules, "t");
   check(bad.checks_passed === false && bad.checks.find((c) => c.id === "recorder_report").ok === false, "a degraded short take fails");
+
+  // Before the videos are up: the card or the preview's facts give the length.
+  check(metaSource(objs(["take.json", "monitor_clip.json"])).join() === "take.json,true" && metaSource(objs(["monitor_clip.json"])).join() === "monitor_clip.json,true"
+    && metaSource(objs(["metadata.json", "take.json"])).join() === "metadata.json,false" && metaSource(objs(["left.mp4"]))[0] === null, "the best description that has arrived");
+  const early = legacyEntry("wirestock-my", "Washing Dishes/20261205_034804", objs(["take.json", "monitor_clip.webm"]),
+    earlyMeta("take.json", { durationSec: 609.283, station: "2", site: "Malaysia", operator: { id: "op-1", name: "Ana" }, video: { resolution: "1920x1080", fps: 60, format: "stereo_mp4" } }), rules, "t", true);
+  check(early.duration_s === 609.283 && early.clip_id === "R02-20261205T034804Z" && early.station === "2" && early.upload === "pending"
+    && early.checks_passed === null && early.verdict === null && early.checks.length === 1, "an uploading take counts its length, and is not judged yet");
+  check(earlyMeta("monitor_clip.json", { sourceFrames: 36557, sourceFps: 60, durationSec: 15 }).duration_seconds === 609.28, "the preview's source length, not its own 15 s");
+  check(earlyMeta("monitor_clip.json", {}) === null && earlyMeta("take.json", null) === null, "no facts, no guess");
+  check(legacyChanged(bare, { ...bare, duration_s: 609 }) && !legacyChanged(bare, { ...bare }), "a length that arrives is a change");
+  check([0, 7, 14].flatMap((c) => takeTurns([...Array(20).keys()], c, 7).items).length === 21 && new Set([0, 7, 14].flatMap((c) => takeTurns([...Array(20).keys()], c, 7).items)).size === 20,
+    "every waiting take gets its turn");
+  const reps = ["_monitor/2026-12-22/054332_2_20261222_053318.json", "_monitor/2026-12-22/052426_2_20261222_051811.json", "_monitor/2026-12-22/052500_3_20261222_051811.json", "_monitor/2026-12-22/x.json"];
+  const unseen = unseenReports(reps, [{ source: "card", session: "R02-20261222T051819Z", station: "2", start_time_utc: "2026-12-22T05:18:19Z" }]);
+  check(unseen.join() === [reps[0], reps[2]].join() && unseenReports(reps, [{ session: "20261222_053318" }]).length === 2,
+    "reports of takes the index lacks: a project take is matched by station and time");
+  const rm = earlyMeta("report", { station: "3", site: "Malaysia", quality: { durationSec: 606.71, fpsNominal: 60 } });
+  check(rm.duration_seconds === 606.71 && rm.recording_details.station === "3", "a report gives the length and the station");
+  const many = [..."ABCDEFGHIJKL"].map((x) => `${x}/`);
+  const hotAll = many.slice(0, 10).map((t) => ({ raw_prefix: `${t}20261204_010101`, start_time_utc: "2026-12-04T01:01:01Z" }));
+  const reached = new Set([...Array(12).keys()].flatMap((c) => legacyPlan(many, hotAll, c, 8, nowMs).list));
+  check(reached.size === 12 && legacyPlan(many, hotAll, 3, 8, nowMs).list.length === 8, "no folder is out of reach when more than 8 are recent");
 
   const feed = { clip_id: "TAI-R04-x", raw_prefix: "Washing Dishes/20261205_034804", start_time_utc: "2026-12-05T03:48:05Z", checks: [] };
   const kept = mergeLegacy({ clips: [feed] }, [done]);
