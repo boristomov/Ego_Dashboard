@@ -304,3 +304,78 @@ export async function fetchClipBlobUrl(clipKey: string): Promise<string> {
   }
   return URL.createObjectURL(await res.blob());
 }
+
+// ---------------- Guardrail stops ----------------
+//
+// Takes the recorder's hands-left guardrail stopped (EgoRec app/hand_guardrail.py):
+// a take ends only on proof a hand went >= 50% out of the frame and stayed gone,
+// and the recorder files what decided it under _monitor/guardrail/. A Dev or Lead
+// looks at the three frames and says whether the stop was fair.
+
+export interface GuardrailSighting {
+  seq: number;
+  t: number;
+  box: [number, number, number, number];
+  out: number;
+  presence: number | null;
+  handedness: number | null;
+}
+
+export interface GuardrailStop {
+  key: string;
+  framesKey: string;
+  at: number;
+  takeId?: string | null;
+  rawPrefix?: string | null;
+  station?: string | null;
+  task?: string;
+  session?: string;
+  operator?: string | null;
+  operatorId?: string | null;
+  project?: string | null;
+  reason: string;
+  side: string;
+  out: number;
+  travel: number;
+  goneS: number;
+  takeS: number;
+  hand?: string | null;
+  track: GuardrailSighting[];
+  frameNames?: string[];
+}
+
+async function monitorGet<T>(path: string): Promise<T> {
+  if (!ENDPOINT) throw new RegistryApiError(0, "No monitoring endpoint configured");
+  const t = registryToken();
+  if (!t) throw new RegistryApiError(401, "Not signed in");
+  let res: Response;
+  try {
+    res = await fetch(`${ENDPOINT}${path}`, { headers: withView({ Authorization: `Bearer ${t}` }) });
+  } catch (e) {
+    throw new RegistryApiError(0, e instanceof Error ? e.message : "Monitoring endpoint unreachable");
+  }
+  const text = await res.text();
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    /* status-based message below */
+  }
+  if (!res.ok) {
+    if (res.status === 401) signOut();
+    throw new RegistryApiError(res.status, (body as { error?: string })?.error || `HTTP ${res.status}`);
+  }
+  return body as T;
+}
+
+export function fetchGuardrailStops(days = 7): Promise<{ stops: GuardrailStop[]; warnings?: string[] }> {
+  return monitorGet(`/guardrail?days=${days}`);
+}
+
+/** One stop's three frames as data URLs (crossing, halfOut, trigger). */
+export async function fetchGuardrailFrames(framesKey: string): Promise<Record<string, string>> {
+  const doc = await monitorGet<{ frames?: Record<string, string> }>(`/guardrail/frames?key=${encodeURIComponent(framesKey)}`);
+  const out: Record<string, string> = {};
+  for (const [name, b64] of Object.entries(doc.frames || {})) out[name] = `data:image/jpeg;base64,${b64}`;
+  return out;
+}

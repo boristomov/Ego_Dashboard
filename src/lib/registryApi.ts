@@ -355,6 +355,28 @@ export function clearMark(kind: MarkKind, key: string): Promise<{ removed: boole
   return req(`/${kind}/${encodeURIComponent(key)}`, { method: "DELETE" });
 }
 
+// Was a guardrail stop fair? (infra/registry-api "Guardrail verdicts"), keyed by
+// the stop's evidence file under _monitor/guardrail/.
+export type GuardrailVerdictValue = "fair" | "not_fair";
+export interface GuardrailVerdict {
+  verdict: GuardrailVerdictValue;
+  note?: string;
+  by: string;
+  at: string;
+}
+
+export function getGuardrailVerdicts(): Promise<{ verdicts: Record<string, GuardrailVerdict> }> {
+  return req("/guardrail/verdicts");
+}
+
+export function setGuardrailVerdict(key: string, verdict: GuardrailVerdictValue | null, note?: string): Promise<{ verdict: GuardrailVerdict | null }> {
+  return req("/guardrail/verdict", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key, verdict, ...(note ? { note } : {}) }),
+  });
+}
+
 export function setFlag(key: string, reason: string, label?: string): Promise<{ flag: RecordingFlag }> {
   return req(`/flags/${encodeURIComponent(key)}`, {
     method: "PUT",
