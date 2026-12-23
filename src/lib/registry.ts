@@ -590,6 +590,18 @@ export function activeAssignments(reg: Registry): Assignment[] {
   return (reg.assignments || []).filter((a) => a.state === "active");
 }
 
+/** The active project a station or person is on, or was last on; null if none. */
+export function lastProjectFor(reg: Registry, target: AssignmentTarget): string | null {
+  const key = (t: AssignmentTarget) => (t.kind === "station" ? `station:${t.station}` : `operator:${t.operatorId}`);
+  const live = new Set(activeProjects(reg).map((p) => p.id));
+  const when = (a: Assignment) => a.provenance?.updatedAt || a.provenance?.createdAt || "";
+  return (
+    (reg.assignments || [])
+      .filter((a) => key(a.target) === key(target) && a.projectId && live.has(a.projectId))
+      .sort((a, b) => when(b).localeCompare(when(a)))[0]?.projectId ?? null
+  );
+}
+
 export function assignmentFor(reg: Registry, target: AssignmentTarget): Assignment | null {
   return (
     activeAssignments(reg)

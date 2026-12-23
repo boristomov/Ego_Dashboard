@@ -419,12 +419,14 @@ export function compactIntegrity(v) {
 }
 
 /** A station's take card as an index entry (the ProjectClip shape). Pure, for the self-test. */
-export function cardEntry(project, card, etag, modified) {
+export function cardEntry(project, card, etag, modified, present = null) {
   const base = `p/${project}/`;
   const rel = String(card.rawPrefix || "").startsWith(base) ? card.rawPrefix.slice(base.length).replace(/\/+$/, "") : null;
   if (!rel || !card.takeId) return null;
   const files = (card.files || []).filter((f) => f && f.name);
-  const has = (n) => files.some((f) => f.name === n);
+  // `present`: the file names in the take's folder right now. A card is written at
+  // Stop, before its files arrive, so its own list says nothing about them yet.
+  const has = (n) => files.some((f) => f.name === n) || !!present?.has(n);
   const status = (c) => c.status || (c.ok === true ? "pass" : c.ok === false ? "fail" : "na");
   return {
     clip_id: card.takeId,
@@ -445,7 +447,7 @@ export function cardEntry(project, card, etag, modified) {
     upload: card.upload || "pending",
     prefix: `raw:${rel}`,
     raw_prefix: null,
-    thumb: `raw:${rel}/thumb.jpg`,
+    thumb: !present || has("thumb.jpg") ? `raw:${rel}/thumb.jpg` : null,
     preview: has("monitor_clip.webm") ? `raw:${rel}/monitor_clip.webm` : null,
     files: files.map((f) => ({ name: f.name, label: FILE_LABEL[f.name] || f.name, bytes: Number(f.size) || 0 })),
     qa: {
@@ -492,10 +494,25 @@ async function recentCards(env, project) {
   const days = await listObjects(c, `p/${project}/`, "/", 2);
   const dates = days.prefixes.map((p) => p.slice(`p/${project}/`.length, -1)).filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).sort().slice(-CARD_DAYS);
   const lists = await Promise.all(dates.map((d) => listObjects(c, `p/${project}/${d}/`, null, 3)));
-  return lists
-    .flatMap((l) => l.objects)
+  const all = lists.flatMap((l) => l.objects);
+  const names = new Map();
+  for (const o of all) {
+    const [take, file] = o.key.split("/").slice(-2);
+    if (!names.has(take)) names.set(take, new Set());
+    names.get(take).add(file);
+  }
+  return all
     .filter((o) => o.key.endsWith("/take.json"))
+    .map((o) => ({ ...o, present: names.get(o.key.split("/").slice(-2, -1)[0]) }))
     .sort((a, b) => b.modified.localeCompare(a.modified));
+}
+
+/** A stored card entry whose thumbnail or preview has arrived (or was never there), corrected; null if right. Pure. */
+export function cardMedia(entry, present) {
+  if (!entry || !present || !String(entry.prefix || "").startsWith("raw:")) return null;
+  const thumb = present.has("thumb.jpg") ? `${entry.prefix}/thumb.jpg` : null;
+  const preview = present.has("monitor_clip.webm") ? `${entry.prefix}/monitor_clip.webm` : null;
+  return (entry.thumb ?? null) === thumb && (entry.preview ?? null) === preview ? null : { ...entry, thumb, preview };
 }
 
 /** New or changed cards as index entries (newest first, capped), or [] when the raw bucket is not readable. */
@@ -508,6 +525,12 @@ async function freshCardEntries(env, project, index) {
     return [];
   }
   const known = new Map((index.clips || []).filter((e) => e.source === "card").map((e) => [e.clip_id, e]));
+  // Thumbnails and previews that arrived after the card: known from the listing, no reads needed.
+  const media = cards
+    .map((o) => ({ e: known.get(o.key.split("/").slice(-2, -1)[0]), o }))
+    .filter(({ e, o }) => e && e.card_etag === o.etag)
+    .map(({ e, o }) => cardMedia(e, o.present))
+    .filter(Boolean);
   const todo = cards.filter((o) => {
     const e = known.get(o.key.split("/").slice(-2, -1)[0]);
     return !e || e.card_etag !== o.etag || (e.card_schema || 1) < CARD_SCHEMA;
@@ -519,13 +542,15 @@ async function freshCardEntries(env, project, index) {
     todo.slice(0, CARD_FETCH_MAX).map(async (o) => {
       try {
         const res = await s3Fetch(c, { key: o.key });
-        return cardEntry(project, await res.json(), o.etag, o.modified);
+        return cardEntry(project, await res.json(), o.etag, o.modified, o.present);
       } catch {
         return null;
       }
     }),
   );
-  return out.filter(Boolean);
+  const read = out.filter(Boolean);
+  const ids = new Set(read.map((e) => e.clip_id));
+  return [...media.filter((e) => !ids.has(e.clip_id)), ...read];
 }
 
 // ---------------------------------------------------------------------------
@@ -697,9 +722,10 @@ async function playableKey(env, project, rel) {
 // project_feed.py run wrote are never touched; its fuller checks win.
 
 const LEGACY_SINCE_DEFAULT = { "wirestock-my": "20261126" };
-const LEGACY_LIST_MAX = 8;        // task folders listed per scan
+const LEGACY_LIST_MAX = 4;        // task folders listed per scan (a safety net: the take reports below find new takes)
+const REPORT_READ_MAX = 5;        // take reports (_monitor/<day>/) read per scan
 const LEGACY_NEW_MAX = 5;         // new takes read per scan (two requests each)
-const LEGACY_RECHECK_MAX = 2;     // still-uploading takes re-listed per scan
+const LEGACY_READ_MAX = 7;        // new and still-uploading takes together: what new ones leave, rechecks use
 const LEGACY_SCAN_EVERY_MS = 60_000;
 const LEGACY_TASKS_TTL_MS = 10 * 60_000;
 const LEGACY_HOT_DAYS = 14;
@@ -707,7 +733,7 @@ const LEGACY_NEEDED = ["left.mp4", "right.mp4", "metadata.json"];
 const LEGACY_SESSION_RE = /^\d{8}_\d{6}$/;
 // What /file may open from a legacy take folder, for team grants only.
 const LEGACY_FILES = new Set(["monitor_clip.webm", "monitor_clip.json", "thumb.jpg", "metadata.json"]);
-const legacyState = { tasks: null, tasksAt: 0, cursor: 0, scannedAt: {} };
+const legacyState = { tasks: null, tasksAt: 0, scannedAt: {} };
 
 function legacySince(env, id) {
   let map = LEGACY_SINCE_DEFAULT;
@@ -748,7 +774,8 @@ export function legacyPlan(tasks, clips, cursor, max, nowMs, hotDays = LEGACY_HO
     const t = String(e.raw_prefix || "").split("/")[0];
     if (t && String(e.start_time_utc || "") >= cut) hot.add(`${t}/`);
   }
-  const first = tasks.filter((t) => hot.has(t)).slice(0, max);
+  // With more recent folders than fit, they take turns too, and two places stay for the rest.
+  const first = takeTurns(tasks.filter((t) => hot.has(t)), cursor, hot.size > max ? Math.max(1, max - 2) : max).items;
   const rest = tasks.filter((t) => !hot.has(t));
   const n = Math.max(0, Math.min(rest.length, max - first.length));
   const start = rest.length ? cursor % rest.length : 0;
@@ -762,11 +789,87 @@ function sessionIso(session) {
 }
 
 /**
+ * What a take's early files say, in metadata.json's shape. The station sends
+ * take.json (its card) and monitor_clip.json within minutes of Stop, but
+ * metadata.json only after the videos, hours later on a slow uplink: without
+ * this a take shows 0 s and counts for nothing until then. Pure, for the self-test.
+ */
+export function earlyMeta(name, doc) {
+  if (!doc || typeof doc !== "object") return null;
+  if (name === "take.json") {
+    const dur = Number(doc.durationSec) || 0;
+    if (!dur) return null;
+    return {
+      duration_seconds: dur,
+      camera: null,
+      recording_settings: { resolution: doc.video?.resolution || "" },
+      fps: { nominal: doc.video?.fps ?? null },
+      capture_format: doc.video?.format || undefined,
+      recording_details: {
+        station: doc.station ?? null, operator_id: doc.operator?.id || null,
+        operator_code: doc.operator?.name || doc.operator?.code || null, site: doc.site || null,
+      },
+    };
+  }
+  if (name === "report") {
+    const dur = Number(doc.quality?.durationSec) || 0;
+    return dur ? {
+      duration_seconds: dur,
+      fps: { nominal: doc.quality?.fpsNominal ?? null },
+      recording_details: { station: doc.station ?? null, operator_id: doc.operatorId || null, operator_code: doc.operator || null, site: doc.site || null },
+    } : null;
+  }
+  if (name === "monitor_clip.json") {
+    const frames = Number(doc.sourceFrames) || 0;
+    const fps = Number(doc.sourceFps) || 0;
+    return frames > 0 && fps > 0 ? { duration_seconds: Math.round((frames / fps) * 100) / 100, fps: { nominal: fps } } : null;
+  }
+  return null;
+}
+
+/**
+ * Take reports (_monitor/<day>/<hhmmss>_<station>_<session>.json, sent within
+ * minutes of every Stop) whose take the index does not have. A project take's
+ * entry goes by its take id, so it is matched by station and start time. Pure.
+ */
+export function unseenReports(keys, clips) {
+  const sessions = new Set((clips || []).map((e) => e.session));
+  const starts = (clips || []).filter((e) => e.source === "card").map((e) => [String(e.station || ""), Date.parse(e.start_time_utc || "")]);
+  return keys.filter((k) => {
+    const m = /\/\d{6}_([^_/]+)_(\d{8}_\d{6})\.json$/.exec(k);
+    if (!m || sessions.has(m[2])) return false;
+    const at = Date.parse(sessionIso(m[2]));
+    return !starts.some(([st, t]) => st === m[1] && Math.abs(t - at) < 90_000);
+  });
+}
+
+/** The best description of a take among the files that have arrived: [file name, is it only an early one]. Pure. */
+export function metaSource(objects) {
+  const names = new Set((objects || []).map((o) => o.key.split("/").pop()));
+  if (names.has("metadata.json")) return ["metadata.json", false];
+  if (names.has("take.json")) return ["take.json", true];
+  if (names.has("monitor_clip.json")) return ["monitor_clip.json", true];
+  return [null, false];
+}
+
+/** Whether a re-read entry says anything its stored version does not. Pure, for the self-test. */
+export function legacyChanged(prev, e) {
+  return !prev || ["upload", "raw_files", "checks_passed", "duration_s", "thumb", "preview", "station"].some((k) => (prev[k] ?? null) !== (e[k] ?? null));
+}
+
+/** `max` items of a list from `cursor` on, wrapping round, so every item gets its turn. Pure, for the self-test. */
+export function takeTurns(list, cursor, max) {
+  const n = Math.min(list.length, max);
+  const start = list.length ? cursor % list.length : 0;
+  return { items: Array.from({ length: n }, (_, i) => list[(start + i) % list.length]), cursor: list.length ? (start + n) % list.length : 0 };
+}
+
+/**
  * A take found in the raw bucket as an index entry (the ProjectClip shape),
  * with the checks its metadata.json can answer. `meta` may be null while the
  * metadata is still uploading or unreadable. Pure, for the self-test.
  */
-export function legacyEntry(project, rawPrefix, objects, meta, rules = {}, nowIso = new Date().toISOString()) {
+export function legacyEntry(project, rawPrefix, objects, meta, rules = {}, nowIso = new Date().toISOString(), early = false) {
   const [task, session] = String(rawPrefix).split("/");
   if (!task || !LEGACY_SESSION_RE.test(session || "")) return null;
   const names = new Set((objects || []).map((o) => o.key.split("/").pop()));
@@ -790,7 +893,8 @@ export function legacyEntry(project, rawPrefix, objects, meta, rules = {}, nowIs
     checks.push({ id, ok, status: ok === true ? "pass" : ok === false ? "fail" : "na", value: value ?? null, limit: limit ?? undefined, ...(note ? { note } : {}) });
   add("upload_complete", complete ? true : null, names.size, svo ? "recording.svo2 + metadata.json" : "left.mp4, right.mp4, metadata.json",
     complete ? "" : "the station is still uploading");
-  if (meta) {
+  // An early description gives the length, station and operator; the checks wait for metadata.json.
+  if (meta && !early) {
     const d = rules.durationSec || {};
     const dOk = d.min == null && d.max == null ? null : (d.min == null || dur >= d.min) && (d.max == null || dur <= d.max);
     add("clip_duration", dOk, Math.round(dur * 10) / 10, d.min != null || d.max != null ? `${d.min ?? 0}-${d.max ?? "∞"} s` : undefined);
@@ -828,8 +932,8 @@ export function legacyEntry(project, rawPrefix, objects, meta, rules = {}, nowIs
     capture_format: m.capture_format || (svo ? "svo2" : "stereo_mp4"),
     narration: rules.narration === "post" ? { style: "post_capture" } : undefined,
     checks,
-    checks_passed: meta ? !fail : null,
-    verdict: meta ? (fail ? "fail" : "ok") : null,
+    checks_passed: meta && !early ? !fail : null,
+    verdict: meta && !early ? (fail ? "fail" : "ok") : null,
     upload: complete ? "complete" : "pending",
     prefix: `legacy:${rawPrefix}`,
     raw_prefix: rawPrefix,
@@ -879,21 +983,33 @@ async function freshLegacyEntries(env, id, index, nowMs = Date.now()) {
       legacyState.tasksAt = nowMs;
     }
     const clips = index.clips || [];
-    const plan = legacyPlan(legacyState.tasks, clips, legacyState.cursor, LEGACY_LIST_MAX, nowMs);
-    legacyState.cursor = plan.cursor;
+    // A random start, not a remembered one: this memory is gone whenever Cloudflare
+    // restarts the Worker, and folders late in the alphabet were then never reached.
+    const anywhere = () => Math.floor(Math.random() * 1e6);
+    const plan = legacyPlan(legacyState.tasks, clips, anywhere(), LEGACY_LIST_MAX, nowMs);
     const known = new Map(clips.filter((e) => e.raw_prefix).map((e) => [e.raw_prefix, e]));
-    const listed = await Promise.all(
-      plan.list.map((t) => listObjects(c, t, "/", 1, `${t}${since}`).then((l) => l.prefixes).catch(() => [])),
-    );
-    const found = listed
-      .flat()
-      .map((p) => p.replace(/\/+$/, ""))
+    const days = [0, 1].map((d) => new Date(nowMs - d * 86400000).toISOString().slice(0, 10));
+    const [listed, reports] = await Promise.all([
+      Promise.all(plan.list.map((t) => listObjects(c, t, "/", 1, `${t}${since}`).then((l) => l.prefixes).catch(() => []))),
+      Promise.all(days.map((d) => listObjects(c, `_monitor/${d}/`, null, 1).then((l) => l.objects.map((o) => o.key)).catch(() => []))),
+    ]);
+    const report = new Map();
+    await Promise.all(takeTurns(unseenReports(reports.flat(), clips), anywhere(), REPORT_READ_MAX).items.map(async (key) => {
+      const res = await s3Fetch(c, { key }).catch(() => null);
+      const doc = res?.ok ? await res.json().catch(() => null) : null;
+      const rp = String(doc?.prefix || "").replace(/\/+$/, "");
+      if (rp.split("/").length === 2 && legacyTaskFolder(`${rp.split("/")[0]}/`)) report.set(rp, doc);
+    }));
+    const found = [...new Set([...report.keys(), ...listed.flat()].map((p) => p.replace(/\/+$/, "")))]
       .filter((p) => LEGACY_SESSION_RE.test(p.split("/")[1] || "") && p.split("/")[1] >= since);
     const fresh = found.filter((p) => !known.has(p)).sort((a, b) => b.split("/")[1].localeCompare(a.split("/")[1])).slice(0, LEGACY_NEW_MAX);
-    const recheck = clips
-      .filter((e) => e.source === "raw" && (e.upload === "pending" || e.checks_passed == null))
-      .map((e) => e.raw_prefix)
-      .slice(0, LEGACY_RECHECK_MAX);
+    // Every take that is not final gets its turn, those still at 0 s before the
+    // others: always re-reading the newest two left finished takes at 0 s for hours.
+    const room = LEGACY_READ_MAX - fresh.length;
+    const open = clips.filter((e) => e.source === "raw" && (e.upload === "pending" || e.checks_passed == null));
+    const empty = takeTurns(open.filter((e) => !e.duration_s), anywhere(), room).items;
+    const others = takeTurns(open.filter((e) => e.duration_s), anywhere(), room - empty.length).items;
+    const recheck = [...empty, ...others].map((e) => e.raw_prefix);
     const rules = projectRecord(id)?.rules || {};
     const nowIso = new Date(nowMs).toISOString();
     const out = await Promise.all(
@@ -902,15 +1018,27 @@ async function freshLegacyEntries(env, id, index, nowMs = Date.now()) {
           const { objects } = await listObjects(c, `${rp}/`, null, 1);
           if (!objects.length) return null;
           let meta = null;
-          if (objects.some((o) => o.key.endsWith("/metadata.json"))) {
-            const res = await s3Fetch(c, { key: `${rp}/metadata.json` });
+          const [name, early] = metaSource(objects);
+          if (name) {
+            const res = await s3Fetch(c, { key: `${rp}/${name}` });
             if (res.ok) meta = await res.json().catch(() => null);
+            if (early) meta = earlyMeta(name, meta);
           }
           const prev = known.get(rp);
-          const e = legacyEntry(id, rp, objects, meta, rules, nowIso);
+          if (report.has(rp) && (early || !name) && !meta?.recording_details) meta = earlyMeta("report", report.get(rp)) || meta;
+          // The preview alone does not name the station: keep what a report said earlier.
+          if (early && meta && !meta.recording_details && prev?.station) {
+            meta.recording_details = { station: prev.station, operator_id: prev.operator_id, operator_code: prev.qa?.operator, site: prev.qa?.site };
+          }
+          // A power cut leaves the recorder's own files without a length; the preview knows it.
+          if (!(Number(meta?.duration_seconds) > 0) && name !== "monitor_clip.json" && objects.some((o) => o.key.endsWith("/monitor_clip.json"))) {
+            const res = await s3Fetch(c, { key: `${rp}/monitor_clip.json` });
+            const clip = res.ok ? earlyMeta("monitor_clip.json", await res.json().catch(() => null)) : null;
+            if (clip) meta = { ...clip, ...(meta || {}), duration_seconds: clip.duration_seconds };
+          }
+          const e = legacyEntry(id, rp, objects, meta, rules, nowIso, early);
           // Nothing new about a take that was still uploading: leave it as it was.
-          if (e && prev && prev.upload === e.upload && prev.raw_files === e.raw_files && prev.checks_passed === e.checks_passed) return null;
-          return e;
+          return e && legacyChanged(prev, e) ? e : null;
         } catch {
           return null;
         }
@@ -920,6 +1048,41 @@ async function freshLegacyEntries(env, id, index, nowMs = Date.now()) {
   } catch {
     return [];
   }
+}
+
+/**
+ * The index with what the stations have sent since: cards first; the older
+ * layout (`scan`) only when no card had to be read, so that one invocation stays
+ * under 50 subrequests (~24 for cards, ~38 for the scan, never both).
+ */
+async function freshIndex(env, id, index, scan, nowMs = Date.now()) {
+  const cards = await freshCardEntries(env, id, index);
+  const known = new Map((index.clips || []).map((e) => [e.clip_id, e.card_etag]));
+  const read = cards.some((e) => known.get(e.clip_id) !== e.card_etag);
+  const found = scan && !read ? await freshLegacyEntries(env, id, index, nowMs) : [];
+  if (!cards.length && !found.length) return { index, changed: 0 };
+  let next = cards.length ? mergeCards(index, cards) : index;
+  if (found.length) next = mergeLegacy(next, found);
+  return { index: { ...next, updated_at: new Date(nowMs).toISOString() }, changed: cards.length + found.length };
+}
+
+/** Cron: bring the index of every project the stations feed up to date, so takes show up without anyone opening the page. */
+export async function refreshIndexes(env, nowMs = Date.now(), ids = Object.keys(LEGACY_SINCE_DEFAULT)) {
+  const out = {};
+  if (!env.RAW_BUCKET || !deletesConfigured(env)) return out;
+  await refreshProjects(env, nowMs).catch(() => null);
+  for (const id of ids) {
+    const { url, headers } = await signGet({ ...creds(env), key: `projects/${id}/index.json` });
+    const res = await fetch(url, { headers });
+    if (!res.ok) { out[id] = `index ${res.status}`; continue; }
+    const etag = res.headers.get("etag");
+    const up = await freshIndex(env, id, JSON.parse(await res.text()), true, nowMs);
+    if (up.changed) {
+      await putJson(deleteCreds(env, env.PROJECTS_BUCKET), `projects/${id}/index.json`, up.index, { "cache-control": "no-cache", ...(etag ? { "if-match": etag } : {}) });
+    }
+    out[id] = up.changed;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,7 +1607,10 @@ async function deleteRecording(env, project, item, who) {
 export default {
   // Cron Trigger (dashboard: Settings > Trigger events > Cron, e.g. every 10 minutes).
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runPlayCopies(env).then((r) => console.log("play copies", JSON.stringify(r))).catch((e) => console.log("play copies failed", e)));
+    // Turn and turn about, each with a run's 50 subrequests to itself.
+    const at = controller?.scheduledTime || Date.now();
+    const [what, job] = Math.floor(at / 600_000) % 2 ? ["play copies", runPlayCopies(env)] : ["index refresh", refreshIndexes(env, at)];
+    ctx.waitUntil(job.then((r) => console.log(what, JSON.stringify(r))).catch((e) => console.log(`${what} failed`, e)));
   },
 
   async fetch(request, env, ctx) {
@@ -1577,15 +1743,9 @@ export default {
           ? JSON.parse(text)
           : { schema: "ego-project-index/1", project: id, title: projects(env)[id] || id, updated_at: new Date().toISOString(), clips: [] };
         // Takes straight from the stations: shown now, written to the index in the background.
-        const fresh = await freshCardEntries(env, id, stored);
-        // Uploads in the stations' older layout: the team's page loads find them, on a
-        // load that had no new cards to read (one load must stay under 50 subrequests:
-        // ~24 for cards, ~38 for this scan, never both).
-        const found = who.admin && !fresh.length ? await freshLegacyEntries(env, id, stored) : [];
-        if (fresh.length || found.length) {
-          if (fresh.length) stored = mergeCards(stored, fresh);
-          if (found.length) stored = mergeLegacy(stored, found);
-          stored = { ...stored, updated_at: new Date().toISOString() };
+        const up = await freshIndex(env, id, stored, who.admin);
+        if (up.changed) {
+          stored = up.index;
           if (deletesConfigured(env) && ctx?.waitUntil) {
             ctx.waitUntil(
               putJson(deleteCreds(env, env.PROJECTS_BUCKET), `projects/${id}/index.json`, stored, {

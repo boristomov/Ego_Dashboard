@@ -898,6 +898,7 @@ const ItemCard = memo(function ItemCard({
   const [playing, setPlaying] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [thumbBroken, setThumbBroken] = useState(false);
+  const [previewBroken, setPreviewBroken] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [relabeling, setRelabeling] = useState(false);
   const canRelabel = doc.admin && !item.sample && !!doc.tasks?.length;
@@ -937,16 +938,16 @@ const ItemCard = memo(function ItemCard({
             className="h-full w-full object-cover transition group-hover:scale-[1.02]"
             onError={() => setThumbBroken(true)}
           />
-        ) : !item.thumb && item.preview && !thumbBroken ? (
-          // Takes straight from the stations have a preview clip but no thumbnail
-          // yet: its first frame stands in (preload="metadata" fetches only a little).
+        ) : item.preview && !previewBroken ? (
+          // Takes straight from the stations have a preview clip before their
+          // thumbnail: its first frame stands in (preload="metadata" fetches only a little).
           <video
             src={`${projectFileUrl(doc, item.preview)}#t=0.5`}
             preload="metadata"
             muted
             playsInline
             className="h-full w-full object-cover"
-            onError={() => setThumbBroken(true)}
+            onError={() => setPreviewBroken(true)}
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center bg-input text-text-dim">
