@@ -173,6 +173,8 @@ export type StationUpload = {
   paused?: boolean;
   reason?: string;
   error?: string;
+  /** The take being sent (its session folder's name). */
+  sessionId?: string | null;
 };
 
 /**
@@ -187,6 +189,8 @@ export type StationStorage = {
   keepFreeBytes?: number;
   takeRateBps?: number;
   hoursLeft: number;
+  /** What the next take needs before the recorder will start it (Dec 2026 on). */
+  needToStartBytes?: number;
   error?: string;
 };
 
@@ -637,7 +641,12 @@ export function attentionReasons(s: StationHeartbeat): string[] {
     out.push(`Last take has no audio: ${s.audio!.lastTake!.error || "unknown error"}`);
   }
   const st = s.storage;
-  if (st && Number.isFinite(st.hoursLeft) && st.hoursLeft < LOW_RECORDING_HOURS) {
+  if (st && st.needToStartBytes && st.freeBytes + st.evictableBytes < st.needToStartBytes) {
+    out.push(
+      `Recorder disk is too full to start a take: ${formatBytes(st.freeBytes + st.evictableBytes)} free, ` +
+        `needs ${formatBytes(st.needToStartBytes)}` + ((s.upload?.backlog || 0) > 0 ? ". Uploading frees space" : ""),
+    );
+  } else if (st && Number.isFinite(st.hoursLeft) && st.hoursLeft < LOW_RECORDING_HOURS) {
     out.push(
       `Recorder disk: ~${st.hoursLeft.toFixed(1)} h of recording left` +
         ((s.upload?.backlog || 0) > 0 ? " (uploads behind)" : ""),
