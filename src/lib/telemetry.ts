@@ -12,6 +12,7 @@ export type TelemetryMinute = {
   n: number; // samples in the minute
   cpu?: number;
   temp?: number;
+  up?: number; // upload rate, mean MB/s (recorders from late Dec 2026)
 };
 
 export type GapSummary = {
@@ -54,32 +55,6 @@ export type PeerSummary = {
   clock?: { offsetMs: number; rttMs: number; spreadMs: number; readings: number };
 };
 
-type Col = (number | null)[];
-
-/** One take's timeline (EgoRec gap_report.chart), from GET /telemetry/take. */
-export type TakeChart = {
-  v: number;
-  station: string;
-  take: string;
-  at: string | null;
-  durationSec: number | null;
-  fps: number | null;
-  summary: GapSummary | null;
-  gaps: [number, number, number][]; // t s, ms, frames missing
-  drops: [number, string, number][]; // t s, eye, frames
-  zed: ({ x: number[]; rec: number[] } & Record<string, Col>) | null;
-  lp: ({ x: number[] } & Record<string, Col>) | null;
-  atGaps: {
-    t: number;
-    ms: number;
-    zed: [string, number][] | null;
-    zedThreads: [string, number][] | null;
-    lp: [string, number][] | null;
-    hand: { hz?: number; ms?: number; pace?: number; dg?: string; view?: string } | null;
-  }[];
-  clock: PeerSummary["clock"] | null;
-};
-
 export type TelemetryTake = {
   dir: string;
   at: string | null;
@@ -114,82 +89,94 @@ export type TelemetryResponse = {
   warnings?: string[];
 };
 
-/** Human labels for the per-second features the gap report correlates. */
-export const FEATURE_LABELS: Record<string, string> = {
-  cpuAvg: "CPU, all cores (%)",
-  cpuMax: "Busiest core (%)",
-  iowait: "I/O wait (%)",
-  gpu: "GPU (%)",
-  emc: "Memory controller (%)",
-  tempMax: "Hottest sensor (°C)",
-  throttled: "Clock capped (share of s)",
-  cpuMHzMin: "Slowest core clock (MHz)",
-  diskWMBs: "Disk writes (MB/s)",
-  diskQueue: "Disk I/O in flight",
-  diskAwaitMs: "Disk write wait (ms)",
-  diskBusy: "Disk busy (%)",
-  dirtyMB: "Dirty + writeback (MB)",
-  memAvailMB: "Memory free (MB)",
-  psi_cpu: "CPU stall (ms/s)",
-  psi_io: "I/O stall (ms/s)",
-  psi_mem: "Memory stall (ms/s)",
-  netTxKBs: "Network out (KB/s)",
-  netRxKBs: "Network in (KB/s)",
-  uploadKBs: "S3 upload (KB/s)",
-  proc_x264: "x264 / GStreamer CPU (%)",
-  proc_ssh: "ssh (remote encode) CPU (%)",
-  powerW: "Jetson power (W)",
-  lp_cpuAvg: "LattePanda CPU, all cores (%)",
-  lp_cpuMax: "LattePanda busiest core (%)",
-  lp_gpu: "LattePanda iGPU (%)",
-  lp_tempMax: "LattePanda hottest sensor (°C)",
-  lp_cpuMHzMin: "LattePanda slowest core clock (MHz)",
-  lp_memAvailMB: "LattePanda memory free (MB)",
-  lp_powerW: "LattePanda CPU package (W)",
-  lp_handHz: "Hand tracking looks per second",
-  lp_handMs: "Hand tracking time per look (ms)",
-  lp_voiceOn: "Voice search listening (share of s)",
-  lp_kiosk: "Kiosk browser CPU (%)",
-  lp_ui: "UI server CPU (%)",
-  lp_receiver: "Receiver CPU (%)",
-  lp_audio: "Microphone service CPU (%)",
-  lp_voice: "Voice search CPU (%)",
+/** One part of the station that the boards measure on their own. */
+export type PowerPart = {
+  key: string;
+  label: string;
+  hint: string;
+  recW: number | null;
+  betweenW: number | null;
+  shiftW: number | null;
+  shiftWh: number;
 };
 
-export type FeatureLift = { feature: string; label: string; gap: number; other: number; ratio: number; nGap: number };
+export type PowerSummary = {
+  /** Mean watts of the whole station while a take records, between takes, and over the shift. */
+  recW: number | null;
+  betweenW: number | null;
+  shiftW: number | null;
+  shiftWh: number;
+  /** First take's start to last take's end, epoch seconds; the latest day's when several are shown. */
+  from: number | null;
+  to: number | null;
+  shifts: number;
+  parts: PowerPart[];
+};
 
-/** Mean of each feature in seconds that held a gap vs seconds that did not, over all takes. */
-export function featureLifts(takes: TelemetryTake[]): FeatureLift[] {
-  const acc = new Map<string, [number, number, number, number]>();
-  for (const t of takes) {
-    for (const [k, v] of Object.entries(t.corr || {})) {
-      const a = acc.get(k) || [0, 0, 0, 0];
-      for (let i = 0; i < 4; i++) a[i] += v[i] || 0;
-      acc.set(k, a);
-    }
-  }
-  const out: FeatureLift[] = [];
-  for (const [k, [sg, ng, so, no]] of acc) {
-    if (ng < 3 || no < 3) continue;
-    const gap = sg / ng;
-    const other = so / no;
-    const ratio = other === 0 ? (gap === 0 ? 1 : Infinity) : gap / other;
-    out.push({ feature: k, label: FEATURE_LABELS[k] || k, gap, other, ratio, nGap: ng });
-  }
-  out.sort((a, b) => Math.abs(Math.log(b.ratio || 1e-9)) - Math.abs(Math.log(a.ratio || 1e-9)));
-  return out;
-}
+const boxW = (m: TelemetryMinute): number | null => m.w.VDD_IN ?? null;
+const rail = (k: string) => (m: TelemetryMinute): number | null => m.w[k] ?? null;
 
-/** Mean watts while recording and while not, from the per-minute rows. */
-export function wattsByState(minutes: TelemetryMinute[]): { recW: number | null; idleW: number | null; opRecW: number | null; opIdleW: number | null } {
-  const jet = (m: TelemetryMinute) => m.w.VDD_IN ?? (Object.values(m.w).length ? Math.max(...Object.values(m.w)) : undefined);
-  const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-  const rec = minutes.filter((m) => m.rec >= 30);
-  const idle = minutes.filter((m) => m.rec === 0);
+const PARTS: { key: string; label: string; hint: string; w: (m: TelemetryMinute) => number | null }[] = [
+  { key: "compute", label: "Camera box: processor and graphics", hint: "Reads the cameras, prepares the video, tracks the hands", w: rail("VDD_CPU_GPU_CV") },
+  { key: "soc", label: "Camera box: memory and video chips", hint: "Memory, camera input and video encoder", w: rail("VDD_SOC") },
+  {
+    key: "rest",
+    label: "Camera box: storage, network, other",
+    hint: "What is left of the box's own total after the two parts above",
+    w: (m) => {
+      const all = boxW(m);
+      return all === null || m.w.VDD_CPU_GPU_CV === undefined || m.w.VDD_SOC === undefined
+        ? null
+        : Math.max(0, all - m.w.VDD_CPU_GPU_CV - m.w.VDD_SOC);
+    },
+  },
+  { key: "screen", label: "Screen computer: processor", hint: "Runs the station screen, sound and part of the video work", w: (m) => m.op ?? null },
+];
+
+const mean = (xs: (number | null)[]): number | null => {
+  const v = xs.filter((x): x is number => x !== null);
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+};
+const energy = (ms: TelemetryMinute[], w: (m: TelemetryMinute) => number | null) =>
+  ms.reduce((a, m) => a + ((w(m) || 0) * Math.min(1, (m.n || 60) / 60)) / 60, 0);
+
+/**
+ * Average power while recording and over the shift, and which part used it. A
+ * shift is a day's first take to its last: a station left on overnight to
+ * upload would otherwise pull the average down. The Jetson's own "ch4" channel
+ * is left out: it is the sensor chip's sum of its other channels, not a load. Pure.
+ */
+export function powerSummary(docs: TelemetryDoc[]): PowerSummary {
+  const shifts = docs
+    .map((d) => {
+      const rec = d.minutes.filter((m) => m.rec > 0);
+      if (!rec.length) return [];
+      const [a, b] = [rec[0].t, rec[rec.length - 1].t];
+      return d.minutes.filter((m) => m.t >= a && m.t <= b);
+    })
+    .filter((x) => x.length);
+  const shift = shifts.flat();
+  const rec = shift.filter((m) => m.rec >= 30);
+  const between = shift.filter((m) => m.rec === 0);
+  const total = (m: TelemetryMinute) => {
+    const b = boxW(m);
+    return b === null || m.op === undefined ? null : b + m.op;
+  };
+  const latest = shifts[0];
   return {
-    recW: avg(rec.map(jet).filter((x): x is number => x !== undefined)),
-    idleW: avg(idle.map(jet).filter((x): x is number => x !== undefined)),
-    opRecW: avg(rec.map((m) => m.op).filter((x): x is number => x !== undefined)),
-    opIdleW: avg(idle.map((m) => m.op).filter((x): x is number => x !== undefined)),
+    recW: mean(rec.map(total)),
+    betweenW: mean(between.map(total)),
+    shiftW: mean(shift.map(total)),
+    shiftWh: energy(shift, (m) => (boxW(m) || 0) + (m.op || 0)),
+    from: latest ? latest[0].t : null,
+    to: latest ? latest[latest.length - 1].t + 60 : null,
+    shifts: shifts.length,
+    parts: PARTS.map(({ w, ...p }) => ({
+      ...p,
+      recW: mean(rec.map(w)),
+      betweenW: mean(between.map(w)),
+      shiftW: mean(shift.map(w)),
+      shiftWh: energy(shift, w),
+    })).filter((p) => p.shiftW !== null),
   };
 }

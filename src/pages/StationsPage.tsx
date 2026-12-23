@@ -11,8 +11,6 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Clock,
-  CloudOff,
-  CloudUpload,
   Copy,
   Database,
   EthernetPort,
@@ -40,8 +38,10 @@ import {
   Gauge,
   Hand,
 } from "lucide-react";
-import { BarRows, BatteryMeter, Donut } from "../components/StationCharts";
+import { BatteryMeter } from "../components/StationCharts";
 import { StationPowerPanel, useStationTelemetry, type StationTelemetryState } from "../components/StationTelemetry";
+import { UploadStrip, useUploadRates } from "../components/StationUpload";
+import type { RatePoint } from "../lib/uploadRate";
 import { useRegistryAuth } from "../components/admin/RegistryAuthBar";
 import { useRegistry } from "../hooks/useRegistry";
 import { useStations } from "../hooks/useStations";
@@ -81,7 +81,6 @@ import {
   type StationStatus,
   type StationStorage,
   type StationTake,
-  type StationUpload,
 } from "../lib/stations";
 
 /** Past this, a baked snapshot is old enough that the page should say so. */
@@ -89,8 +88,9 @@ const SNAPSHOT_OLD_MS = 10 * 60 * 1000;
 
 export function StationsPage() {
   const { snapshot, stations, error, loading, live, referenceMs, dataAgeMs } = useStations();
-  // Power and frame-gap telemetry for every station, shown inside each station's box.
+  // Power by the minute for every station, shown inside each station's box.
   const telemetry = useStationTelemetry();
+  const uploadRates = useUploadRates(stations);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const { registry, reload: reloadRegistry } = useRegistry();
   const { canEdit } = useRegistryAuth();
@@ -202,6 +202,7 @@ export function StationsPage() {
             onToggle={() => toggle(s.stationId)}
             settings={settings}
             telemetry={telemetry}
+            uploadRates={uploadRates[s.stationId] || []}
           />
         ))}
       </div>
@@ -240,6 +241,7 @@ function StationTile({
   onToggle,
   settings,
   telemetry,
+  uploadRates,
 }: {
   station: StationHeartbeat;
   referenceMs: number;
@@ -248,6 +250,7 @@ function StationTile({
   onToggle: () => void;
   settings: StationSettingsCtl;
   telemetry: StationTelemetryState;
+  uploadRates: RatePoint[];
 }) {
   const status = stationStatus(station, referenceMs);
   const recording = isRecording(station, referenceMs);
@@ -319,11 +322,19 @@ function StationTile({
               sub={formatDuration(station.library?.today?.durationSec ?? 0)}
             />
             <CollectedVital station={station} />
-            <BatteryVital battery={station.battery} upload={station.upload} />
+            <RoomVital battery={station.battery} storage={station.storage} />
           </div>
         </div>
 
-        <LoadStrip station={station} offline={status === "offline"} />
+        <UploadStrip
+          station={station}
+          referenceMs={referenceMs}
+          offline={status === "offline"}
+          seen={uploadRates}
+          docs={telemetry.byStation.get(station.stationId) || []}
+        />
+
+        <LoadStrip station={station} offline={status === "offline"} bars={open} />
 
         <NetworkStrip station={station} />
 
@@ -553,13 +564,8 @@ function WhoAndWhat({
   );
 }
 
-function BatteryVital({
-  battery,
-  upload,
-}: {
-  battery?: StationBattery | null;
-  upload?: StationUpload | null;
-}) {
+/** The battery when the station has one, else how much recording its disk still has room for. */
+function RoomVital({ battery, storage }: { battery?: StationBattery | null; storage?: StationStorage | null }) {
   if (battery) {
     const tone = batteryTone(battery.remainingPct);
     return (
@@ -577,14 +583,16 @@ function BatteryVital({
       />
     );
   }
-  const backlog = upload?.backlog || 0;
+  if (!storage) return <Vital icon={<HardDrive size={13} />} label="Disk" value="—" />;
+  const room = storage.freeBytes + storage.evictableBytes;
+  const full = !!storage.needToStartBytes && room < storage.needToStartBytes;
   return (
     <Vital
-      icon={<CloudUpload size={13} />}
-      label="Upload"
-      value={!upload || upload.configured === false ? "Off" : upload.active ? "Sending" : backlog ? "Queued" : "Idle"}
-      sub={backlog ? `${backlog} queued` : upload?.failed ? `${upload.failed} failed` : undefined}
-      tone={upload?.failed ? "warn" : "plain"}
+      icon={<HardDrive size={13} />}
+      label="Disk"
+      value={full ? "Full" : `${formatBytes(room)} free`}
+      sub={full ? `${formatBytes(room)} free, needs ${formatBytes(storage.needToStartBytes!)} to record` : undefined}
+      tone={full ? "err" : "plain"}
     />
   );
 }
@@ -624,7 +632,7 @@ function StationDetail({
       )}
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4">
           <Collapsible title="Load · last minute" icon={<Gauge size={13} />} defaultOpen>
             <LoadDetail station={station} />
           </Collapsible>
@@ -655,7 +663,6 @@ function StationDetail({
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <UploadChip station={station} />
             <StorageChip storage={station.storage} />
             <Battery battery={station.battery} />
           </div>
@@ -663,26 +670,9 @@ function StationDetail({
           <Section title="Daily yield">
             {lib?.days?.length ? <YieldBars days={lib.days} /> : <Empty>No recordings yet</Empty>}
           </Section>
-          <Section title="Quality">
-            {lib && lib.totalTakes > 0 ? (
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <QualityPill count={lib.okTakes} total={lib.totalTakes} />
-                {lib.degradedTakes > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-warn/40 bg-warn/10 px-2 py-1 text-amber-300">
-                    <AlertTriangle size={13} /> {lib.degradedTakes} degraded
-                  </span>
-                )}
-                <span className="text-text-muted">
-                  across {lib.totalTakes} take{lib.totalTakes === 1 ? "" : "s"}
-                </span>
-              </div>
-            ) : (
-              <Empty>Nothing recorded yet</Empty>
-            )}
-          </Section>
         </div>
 
-        <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4">
           <TaskBreakdown station={station} />
           <Collapsible
             title="Recent takes"
@@ -701,7 +691,7 @@ function StationDetail({
           </Collapsible>
         </div>
 
-        <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4">
           <RemoteAccess station={station} />
           <NetworkDetail station={station} />
           <AudioSetting station={station} settings={settings} />
@@ -746,7 +736,7 @@ function StationDetail({
       </div>
 
       <div className="rounded-lg border border-border bg-input/40 p-3">
-        <StationPowerPanel stationId={station.stationId} telemetry={telemetry} />
+        <StationPowerPanel stationId={station.stationId} telemetry={telemetry} nowW={station.power?.totalW} />
       </div>
     </div>
   );
@@ -786,15 +776,13 @@ function Collected({ station }: { station: StationHeartbeat }) {
       ? { label: "Waiting to upload", t: lib?.queuedForUpload && { ...lib.queuedForUpload, bytes: nb.queuedBytes } }
       : { label: "Waiting to upload", t: lib?.awaitingUpload },
   ].filter((r) => r.t && r.t.takes > 0);
-  const operators = lib?.byOperator || [];
 
   return (
     <Section title="Collected on this station">
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-3 gap-2">
           <Vital icon={<Clock size={13} />} label="Recorded" value={formatDuration(c.durationSec)} />
-          <Vital icon={<ListChecks size={13} />} label="Takes" value={String(c.takes)}
-            sub={c.takes ? `${Math.round((c.okTakes / c.takes) * 100)}% clean` : undefined} />
+          <Vital icon={<ListChecks size={13} />} label="Takes" value={String(c.takes)} />
           <Vital icon={<HardDrive size={13} />} label="Size" value={formatBytes(c.bytes)} />
         </div>
         {Number.isFinite(first) && (
@@ -850,21 +838,6 @@ function Collected({ station }: { station: StationHeartbeat }) {
             )}
           </div>
         )}
-        {operators.length > 0 && (
-          <div>
-            <SectionLabel>Recorded time by operator</SectionLabel>
-            <div className="mt-1.5">
-              <BarRows
-                rows={operators.map((o) => ({
-                  label: o.operator,
-                  value: Math.round(o.durationSec / 60),
-                  hint: `${o.takes} take${o.takes === 1 ? "" : "s"} · ${formatDuration(o.durationSec)}`,
-                }))}
-                format={(n) => `${n} min`}
-              />
-            </div>
-          </div>
-        )}
         {(lib?.unreadableTakes || 0) > 0 && (
           <p className="text-xs text-amber-300">
             {lib!.unreadableTakes} take{lib!.unreadableTakes === 1 ? " has" : "s have"} unreadable metadata, so
@@ -877,101 +850,72 @@ function Collected({ station }: { station: StationHeartbeat }) {
   );
 }
 
+const TASK_COLOURS = ["#22d3ee", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#60a5fa", "#fb923c"];
+const OTHER_COLOUR = "#64748b";
+
 /**
- * Episodes and recorded time split by task, over the station's whole history.
+ * Recorded time split by task, over the station's whole history, longest first.
  * Recorders older than the full-history ledger only ship their recent takes,
- * and the chart says which it is showing.
+ * and the caption says which it is showing.
  */
 function TaskBreakdown({ station }: { station: StationHeartbeat }) {
-  const rows = useMemo(() => takesByTask(station.library), [station.library]);
-  if (!rows.length) return null;
+  const [all, setAll] = useState(false);
+  const rows = useMemo(
+    () => takesByTask(station.library).filter((r) => r.durationSec > 0).sort((a, b) => b.durationSec - a.durationSec),
+    [station.library],
+  );
+  const total = rows.reduce((n, r) => n + r.durationSec, 0);
+  if (!total) return null;
 
-  const window = station.library?.recentTakes?.length || 0;
-  const totalSec = rows.reduce((n, r) => n + r.durationSec, 0);
-
+  const top = rows.slice(0, TASK_COLOURS.length);
+  const rest = rows.slice(TASK_COLOURS.length);
+  const restSec = rest.reduce((n, r) => n + r.durationSec, 0);
+  const takes = rows.reduce((n, r) => n + r.takes, 0);
+  const share = (sec: number) => (sec / total) * 100;
+  const shareText = (sec: number) => (share(sec) < 1 ? "<1%" : `${share(sec).toFixed(0)}%`);
   return (
-    <Collapsible
-      title="Task breakdown"
-      icon={<Activity size={13} />}
-      badge={`${rows.length} task${rows.length === 1 ? "" : "s"}`}
-      defaultOpen
-    >
-      <div className="flex flex-col gap-4">
-        <Donut slices={rows.map((r) => ({ label: r.label, value: r.takes }))} centreLabel="episodes" />
-        <div>
-          <SectionLabel>Recorded time by task</SectionLabel>
-          <div className="mt-1.5">
-            <BarRows
-              rows={rows.map((r) => ({
-                label: r.label,
-                value: Math.round(r.durationSec / 60),
-                hint: r.bytes != null ? `${formatDuration(r.durationSec)} · ${formatBytes(r.bytes)}` : formatDuration(r.durationSec),
-              }))}
-              format={(n) => `${n} min`}
-            />
-          </div>
-        </div>
-        <p className="text-xs text-text-dim">
-          {station.library?.byTask ? "Every take on record" : `Last ${window} take${window === 1 ? "" : "s"}`} ·{" "}
-          {formatDuration(totalSec)} total
-        </p>
+    <Collapsible title="Recorded time by task" icon={<Clock size={13} />} badge={`${rows.length} task${rows.length === 1 ? "" : "s"}`} defaultOpen>
+      <p className="mb-2 text-sm text-text-muted">
+        <span className="text-xl font-semibold tabular-nums text-text">{hoursMinutes(total)}</span>{" "}
+        {station.library?.byTask ? `in all ${takes} takes` : `in the last ${takes} takes`}
+      </p>
+      <div className="flex h-3 gap-px overflow-hidden rounded-full bg-input">
+        {top.map((r, i) => (
+          <span key={r.label} style={{ width: `${share(r.durationSec)}%`, background: TASK_COLOURS[i] }} title={`${r.label}: ${hoursMinutes(r.durationSec)}`} />
+        ))}
+        {restSec > 0 && <span style={{ width: `${share(restSec)}%`, background: OTHER_COLOUR }} title={`${rest.length} other tasks: ${hoursMinutes(restSec)}`} />}
       </div>
+      <ul className="mt-2 flex flex-col">
+        {(all ? rows : top).map((r, i) => (
+          <li key={r.label} className="flex items-baseline gap-2 border-t border-border/50 py-1 text-sm first:border-t-0" title={`${r.takes} take${r.takes === 1 ? "" : "s"}`}>
+            <span className="h-2.5 w-2.5 flex-shrink-0 rounded-sm" style={{ background: TASK_COLOURS[i] ?? OTHER_COLOUR }} />
+            <span className="min-w-0 flex-1 text-text">{r.label}</span>
+            <span className="flex-shrink-0 tabular-nums text-text">{hoursMinutes(r.durationSec)}</span>
+            <span className="w-9 flex-shrink-0 text-right text-xs tabular-nums text-text-dim">{shareText(r.durationSec)}</span>
+          </li>
+        ))}
+        {!all && restSec > 0 && (
+          <li className="flex items-baseline gap-2 border-t border-border/50 py-1 text-sm">
+            <span className="h-2.5 w-2.5 flex-shrink-0 rounded-sm" style={{ background: OTHER_COLOUR }} />
+            <span className="min-w-0 flex-1 text-text-muted">{rest.length} other tasks</span>
+            <span className="flex-shrink-0 tabular-nums text-text">{hoursMinutes(restSec)}</span>
+            <span className="w-9 flex-shrink-0 text-right text-xs tabular-nums text-text-dim">{shareText(restSec)}</span>
+          </li>
+        )}
+      </ul>
+      {rest.length > 0 && (
+        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1 text-sm text-accent-cyan hover:underline">
+          {all ? "Show fewer" : `Show all ${rows.length} tasks`}
+        </button>
+      )}
     </Collapsible>
   );
 }
 
-/**
- * Cloud upload state. The recorder reports a queue summary; an empty queue
- * reads "idle", which is accurate rather than a placeholder.
- */
-function UploadChip({ station }: { station: StationHeartbeat }) {
-  const upload = station.upload;
-  const base = "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm";
-  if (!upload || upload.configured === false) {
-    return (
-      <span
-        className={`${base} border-border bg-input text-text-dim`}
-        title={upload?.error || "No upload queue reported by this station."}
-      >
-        <CloudOff size={14} /> Upload off
-      </span>
-    );
-  }
-  if (upload.active || (upload.backlog || 0) > 0) {
-    const nb = notInBucket(station);
-    // An older recorder's byte count only covers files it had reached, so it is not shown.
-    const left = nb.exact && nb.queuedBytes ? ` · ${formatBytes(nb.queuedBytes)} left` : "";
-    const eta = nb.etaSec ? ` · ~${formatDuration(nb.etaSec)}` : "";
-    const rate = nb.rateMBps
-      ? `${nb.rateMBps.toFixed(1)} MB/s averaged over the last ${formatDuration(upload.averageWindowSec)}`
-      : "rate not measured yet";
-    const recording = (station.recorder?.state || "").toLowerCase() === "recording";
-    return (
-      <span
-        className={`${base} border-cyan-500/40 bg-cyan-500/15 text-cyan-300`}
-        title={
-          `${upload.running || 0} uploading, ${upload.pending || 0} queued. ${nb.exact ? rate : "Update the recorder for an accurate size and time"}.` +
-          (recording ? " Uploads are capped while a take records, so this stretches until the station is idle." : "") +
-          (upload.paused && upload.reason ? ` Paused: ${upload.reason}.` : "")
-        }
-      >
-        <CloudUpload size={14} className="animate-pulse" />
-        Uploading {upload.backlog ? `(${upload.backlog})` : ""}
-        {left}
-        {eta}
-      </span>
-    );
-  }
-  const failed = upload.failed || 0;
-  return (
-    <span
-      className={`${base} ${failed ? "border-warn/40 bg-warn/10 text-amber-300" : "border-border bg-input text-text-muted"}`}
-      title={`${upload.completed || 0} uploaded, ${failed} failed`}
-    >
-      <CloudUpload size={14} />
-      {failed ? `${failed} upload${failed === 1 ? "" : "s"} failed` : "Cloud idle"}
-    </span>
-  );
+/** "2h 05m", "14m": whole minutes, for figures compared with each other. */
+function hoursMinutes(sec: number): string {
+  const m = Math.round(sec / 60);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
 /**
@@ -1396,7 +1340,6 @@ function TakeRow({ take, narration }: { take: StationTake; narration?: Narration
           <span>{formatDuration(take.durationSec)}</span>
           <span>{take.frameCount ?? "—"}f</span>
           <span>{formatBytes(take.bytes)}</span>
-          {!take.qualityOk && take.grabFailures ? <span className="text-amber-300">{take.grabFailures} lost</span> : null}
           {take.audio?.ok && <span className="text-emerald-300/80">audio OK</span>}
         </div>
         {audioConcern && <div className="text-xs text-amber-300">Audio: {take.audio!.summary}</div>}
@@ -1444,15 +1387,6 @@ function NarrationLine({ narration }: { narration?: NarrationMetrics }) {
   );
 }
 
-function QualityPill({ count, total }: { count: number; total: number }) {
-  const pct = total ? Math.round((count / total) * 100) : 0;
-  return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-ok/40 bg-ok/10 px-2 py-1 text-emerald-300">
-      <CheckCircle2 size={13} /> {pct}% clean
-    </span>
-  );
-}
-
 // ---------------- Load (last minute) ----------------
 
 type LoadTone = "ok" | "warn" | "err" | "dim";
@@ -1473,15 +1407,17 @@ function tempTone(c: number | null, warnAt: number, errAt: number): LoadTone {
 }
 
 /** A thin bar for one utilisation figure, with its number beside it. */
-function Meter({ label, pct, title }: { label: string; pct: number | null; title?: string }) {
+function Meter({ label, pct, title, bar = true }: { label: string; pct: number | null; title?: string; bar?: boolean }) {
   const tone = utilTone(pct);
   return (
     <div className="flex min-w-0 items-center gap-1.5" title={title}>
-      <span className="w-8 flex-shrink-0 text-[11px] text-text-muted">{label}</span>
-      <div className="h-1.5 min-w-[2.5rem] flex-1 overflow-hidden rounded-full bg-input" aria-hidden>
-        {pct !== null && <div className={`h-full rounded-full ${LOAD_FILL[tone]}`} style={{ width: `${Math.min(100, Math.max(2, pct))}%` }} />}
-      </div>
-      <span className={`w-9 flex-shrink-0 text-right text-xs tabular-nums ${LOAD_TEXT[tone]}`}>
+      <span className={`${bar ? "w-8" : "w-6"} flex-shrink-0 text-[11px] text-text-muted`}>{label}</span>
+      {bar && (
+        <div className="h-1.5 min-w-[2.5rem] flex-1 overflow-hidden rounded-full bg-input" aria-hidden>
+          {pct !== null && <div className={`h-full rounded-full ${LOAD_FILL[tone]}`} style={{ width: `${Math.min(100, Math.max(2, pct))}%` }} />}
+        </div>
+      )}
+      <span className={`${bar ? "w-9 text-right" : ""} flex-shrink-0 text-xs tabular-nums ${LOAD_TEXT[tone]}`}>
         {pct === null ? "—" : `${Math.round(pct)}%`}
       </span>
     </div>
@@ -1499,7 +1435,8 @@ function TempText({ c, warnAt, errAt }: { c: number | null; warnAt: number; errA
 }
 
 /** Both machines' last minute in two rows: CPU and GPU meters, hottest sensor. */
-function LoadStrip({ station, offline }: { station: StationHeartbeat; offline: boolean }) {
+/** The last minute on both machines. A closed card is too narrow for bars, so it shows the numbers alone. */
+function LoadStrip({ station, offline, bars }: { station: StationHeartbeat; offline: boolean; bars: boolean }) {
   const perf = station.perf;
   const op = perf?.operator;
   if (!perf && !op) return null;
@@ -1514,16 +1451,16 @@ function LoadStrip({ station, offline }: { station: StationHeartbeat; offline: b
         <span className="flex items-center gap-1"><Gauge size={12} /> Load · last minute{offline ? " (last report)" : ""}</span>
         {handsNote && <span className="truncate font-normal normal-case tracking-normal text-text-dim">{handsNote}</span>}
       </div>
-      <div className="grid grid-cols-[4.75rem_1fr_1fr_auto] items-center gap-x-2 gap-y-1">
+      <div className="grid grid-cols-[4.75rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
         <span className="truncate text-xs text-text-muted" title="Jetson recorder (ZED box)">Camera box</span>
-        <Meter label="CPU" pct={num(perf?.cpuAvg)} title={`Average over cores; busiest core p95 ${num(perf?.cpuCoreP95) ?? "—"}%`} />
-        <Meter label="GPU" pct={num(perf?.gpuP95)} title="GPU busy, 95th percentile of the last minute" />
+        <Meter bar={bars} label="CPU" pct={num(perf?.cpuAvg)} title={`Average over cores; busiest core p95 ${num(perf?.cpuCoreP95) ?? "—"}%`} />
+        <Meter bar={bars} label="GPU" pct={num(perf?.gpuP95)} title="GPU busy, 95th percentile of the last minute" />
         <TempText c={num(perf?.tempMax)} warnAt={75} errAt={85} />
         <span className="truncate text-xs text-text-muted" title="Operator device (LattePanda): screen, eye encoder, audio">Screen</span>
         {op ? (
           <>
-            <Meter label="CPU" pct={num(op.cpuAvg)} title={`Average over cores; busiest core p95 ${num(op.cpuCoreP95) ?? "—"}%`} />
-            <Meter label="GPU" pct={num(op.gpuP95)} title={`GPU busy p95 at ${num(op.gpuMHz) ?? "—"} MHz; video encoder p95 ${num(op.encoderP95) ?? "—"}%`} />
+            <Meter bar={bars} label="CPU" pct={num(op.cpuAvg)} title={`Average over cores; busiest core p95 ${num(op.cpuCoreP95) ?? "—"}%`} />
+            <Meter bar={bars} label="GPU" pct={num(op.gpuP95)} title={`GPU busy p95 at ${num(op.gpuMHz) ?? "—"} MHz; video encoder p95 ${num(op.encoderP95) ?? "—"}%`} />
             <TempText c={num(op.tempMax)} warnAt={80} errAt={90} />
           </>
         ) : (
@@ -1549,12 +1486,11 @@ function LoadRow({ label, value, tone = "ok", hint }: { label: React.ReactNode; 
 const pct = (v: number | null | undefined) => (num(v) === null ? "—" : `${Math.round(v as number)}%`);
 const fixed = (v: number | null | undefined, d: number, unit: string) => (num(v) === null ? "—" : `${(v as number).toFixed(d)}${unit}`);
 
-/** Everything the two machines reported about their last minute, plus today's energy. */
+/** Everything the two machines reported about their last minute. */
 function LoadDetail({ station }: { station: StationHeartbeat }) {
   const perf = station.perf;
   const op = perf?.operator;
   const hands = station.hands;
-  const today = perf?.today;
   if (!perf) return <Empty>Not reported by this recorder</Empty>;
   const vddIn = num(perf.powerW?.VDD_IN);
   return (
@@ -1604,13 +1540,6 @@ function LoadDetail({ station }: { station: StationHeartbeat }) {
           <p className="mt-1 text-xs text-text-dim">Not reported yet: needs the recorder from 9 Dec 2026 or later.</p>
         )}
       </div>
-      {today && (
-        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-muted">
-          <span>Today: <span className="tabular-nums text-text">{fixed(today.totalWh, 0, " Wh")}</span></span>
-          <span>per recorded hour <span className="tabular-nums text-text">{fixed(today.whPerRecordedH, 0, " Wh")}</span></span>
-          <span>{fixed(today.recordedH, 2, " h")} recorded</span>
-        </div>
-      )}
       <p className="text-[11px] text-text-dim">
         Over the {perf.seconds ?? 60} s before the last heartbeat. Bars turn amber at 70% and red at 90%.
       </p>
