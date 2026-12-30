@@ -5,7 +5,7 @@
 // and MONITOR_BUCKET in the environment it also makes two real, read-only
 // requests: a listing of _monitor/ and a presigned GET.
 import crypto from "node:crypto";
-import worker, { audioKeyFor, isClipKey, pickSpread, signGet, verifyToken, windowListings } from "./worker.js";
+import worker, { audioKeyFor, guardrailListings, isClipKey, isGuardrailFramesKey, pickSpread, signGet, verifyToken, windowListings } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -24,6 +24,18 @@ const check = (ok, name) => {
   check(l2.length === 2 && l2[1].prefix === "_monitor/2026-10-14/" && !l2[1].startAfter, "window across midnight lists both days");
   // A key recorded at exactly the window start must sort after startAfter.
   check("_monitor/2026-10-13/100500_3_s.json" > l[0].startAfter, "a take at the window start is included");
+}
+
+// ---- guardrail stops ----
+{
+  const now = new Date("2026-12-10T09:00:00Z");
+  const l = guardrailListings(7, now);
+  check(l.length === 7 && l[0] === "_monitor/guardrail/2026-12-10/" && l[6] === "_monitor/guardrail/2026-12-04/", "last 7 UTC days, newest first");
+  check(guardrailListings(99, now).length === 7 && guardrailListings(0, now).length === 7, "at most a week (the _monitor/ expiry)");
+  check(!windowListings(new Date(now - 15 * 60e3), now).some((x) => x.prefix.startsWith("_monitor/guardrail/")), "the clip grid never lists guardrail files");
+  check(isGuardrailFramesKey("_monitor/guardrail/2026-12-10/R02-20261210T074400Z.frames.json"), "a frames key is accepted");
+  check(!isGuardrailFramesKey("_monitor/guardrail/2026-12-10/R02-20261210T074400Z.json"), "a summary is not a frames file");
+  check(!isGuardrailFramesKey("_registry/access.json") && !isGuardrailFramesKey("_monitor/guardrail/2026-12-10/../x.frames.json"), "nothing else, no traversal");
 }
 
 // ---- spread ----
@@ -101,6 +113,51 @@ const check = (ok, name) => {
     check(r3.status === 200 && r3.headers.get("content-type") === "video/webm" && bytes.length === 4, "clip bytes stream through");
     check(r3.headers.get("access-control-allow-origin") === "*", "clip bytes carry CORS");
     check(asked === "https://b.s3.us-west-2.amazonaws.com/p/x/2026-12-03/R04-1/monitor_clip.webm", "reads exactly that clip");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+// ---- guardrail routes ----
+{
+  const secret = "s3cret";
+  const payload = Buffer.from(JSON.stringify({ sub: "boris", role: "lead", exp: Math.floor(Date.now() / 1000) + 60 })).toString("base64url");
+  const tok = `${payload}.${crypto.createHmac("sha256", secret).update(payload).digest("base64url")}`;
+  const env = { SESSION_SECRET: secret, AWS_ACCESS_KEY_ID: "AK", AWS_SECRET_ACCESS_KEY: "SK", AWS_REGION: "us-west-2", MONITOR_BUCKET: "b" };
+  const auth = { headers: { authorization: `Bearer ${tok}` } };
+  check((await worker.fetch(new Request("https://m.example/guardrail"), env)).status === 401, "guardrail stops require sign-in");
+  check((await worker.fetch(new Request("https://m.example/guardrail/frames?key=_registry/access.json", auth), env)).status === 400,
+    "guardrail frames refuse anything but a frames file");
+  const today = new Date().toISOString().slice(0, 10);
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (u) => {
+    const url = String(u);
+    asked.push(url);
+    if (url.includes("list-type=2")) {
+      const body = url.includes(encodeURIComponent(`_monitor/guardrail/${today}/`))
+        ? `<ListBucketResult><Contents><Key>_monitor/guardrail/${today}/R02-A.json</Key><Size>900</Size></Contents>` +
+          `<Contents><Key>_monitor/guardrail/${today}/R02-A.frames.json</Key><Size>9000</Size></Contents>` +
+          `<IsTruncated>false</IsTruncated></ListBucketResult>`
+        : "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+      return new Response(body, { status: 200 });
+    }
+    if (url.endsWith("R02-A.json")) {
+      return new Response(JSON.stringify({ v: 1, at: 1, takeId: "R02-A", reason: "A hand left the frame (right edge, 79% out)",
+        framesKey: `_monitor/guardrail/${today}/R02-A.frames.json` }), { status: 200 });
+    }
+    if (url.endsWith("R02-A.frames.json")) return new Response(JSON.stringify({ v: 1, frames: { trigger: "AAAA" } }), { status: 200 });
+    return new Response("", { status: 404 });
+  };
+  try {
+    const r = await worker.fetch(new Request("https://m.example/guardrail?days=2", auth), env);
+    const doc = await r.json();
+    check(r.status === 200 && doc.stops.length === 1 && doc.stops[0].takeId === "R02-A", "lists the stops (summaries only)");
+    check(doc.stops[0].framesKey.endsWith("R02-A.frames.json") && !asked.some((u) => u.endsWith("R02-A.frames.json")),
+      "the list does not read the frames");
+    const f = await worker.fetch(new Request(`https://m.example/guardrail/frames?key=_monitor/guardrail/${today}/R02-A.frames.json`, auth), env);
+    check(f.status === 200 && (await f.json()).frames.trigger === "AAAA" && f.headers.get("access-control-allow-origin") === "*",
+      "serves one stop's frames, with CORS");
   } finally {
     globalThis.fetch = realFetch;
   }
