@@ -116,6 +116,34 @@ function fromClip(c: ProjectClip): Item {
   };
 }
 
+/**
+ * A preview clip's first frame as a card picture, fetched only once the card is
+ * near the screen: a video has no loading="lazy", and a hundred of them at once
+ * held up the one being watched.
+ */
+function PreviewStill({ src, onError }: { src: string; onError: () => void }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || near) return;
+    const io = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && setNear(true), { rootMargin: "300px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near]);
+  return (
+    <video
+      ref={ref}
+      src={near ? src : undefined}
+      preload="metadata"
+      muted
+      playsInline
+      className="h-full w-full object-cover"
+      onError={() => near && onError()}
+    />
+  );
+}
+
 /** What ended a station take, in words ("the Stop button (touch)", "pedal key Space", ...). */
 function stoppedByText(by: { source: string; pointer?: string; key?: string }): string {
   const how = by.pointer === "touch" ? " (touch)" : by.pointer === "mouse" ? " (mouse or remote screen)" : "";
@@ -133,8 +161,11 @@ function stoppedByText(by: { source: string; pointer?: string; key?: string }): 
 /** Why a station take shows its 15 s monitoring snippet instead of the full video. */
 function stationFallbackNote(item: Item, hasFull: boolean): string {
   const ageDays = item.start ? (Date.now() - item.start.getTime()) / 86_400_000 : 0;
+  const svo = item.files.some((f) => f.name === "recording.svo2");
   const why = !hasFull
-    ? "the station has not uploaded it"
+    ? svo
+      ? "this station saves in a format (SVO2) that browsers cannot play"
+      : "the station has not uploaded it"
     : item.upload === "pending"
       ? "the station is still uploading it"
       : ageDays > 30
@@ -193,6 +224,11 @@ function asClientDoc(doc: ProjectDoc): ProjectDoc {
   return { ...doc, admin: false, tasks: undefined, index: { ...doc.index, clips: strip(doc.index.clips), sessions: strip(doc.index.sessions) } };
 }
 
+/** Whether the links of `prev` can go on being used for `next` (same project and rights, not about to lapse). */
+function grantStillGood(prev: ProjectDoc, next: ProjectDoc): boolean {
+  return prev.project === next.project && prev.admin === next.admin && prev.grantExp - 2 * GRANT_MARGIN_S > Date.now() / 1000;
+}
+
 export function ProjectBrowser({ project, title }: { project: string; title: string }) {
   const { session, isAdmin } = useAuth();
   const [signedIn, setSignedIn] = useState(hasProjectsSession);
@@ -247,7 +283,11 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
     }
     setLoading(true);
     try {
-      setDoc(await fetchProject(project));
+      const next = await fetchProject(project);
+      // Every answer carries a new grant, and every file link is built from it:
+      // keep the one in use until it nears its end, or each refresh would change
+      // the address of a video being watched (it starts over) and of every thumbnail.
+      setDoc((prev) => (prev && grantStillGood(prev, next) ? { ...next, grant: prev.grant, grantExp: prev.grantExp } : next));
       setError(null);
       setEmpty(false);
     } catch (e) {
@@ -631,7 +671,9 @@ export function ProjectBrowser({ project, title }: { project: string; title: str
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {shown.map((i) => (
               <ItemCard
-                key={i.id}
+                // A station take's id changes once its station is known; its folder does not,
+                // so a video being watched stays open.
+                key={i.prefix.startsWith("legacy:") ? i.prefix : i.id}
                 item={i}
                 doc={doc}
                 showRecordedAs={isAdmin && !asClient}
@@ -941,14 +983,7 @@ const ItemCard = memo(function ItemCard({
         ) : item.preview && !previewBroken ? (
           // Takes straight from the stations have a preview clip before their
           // thumbnail: its first frame stands in (preload="metadata" fetches only a little).
-          <video
-            src={`${projectFileUrl(doc, item.preview)}#t=0.5`}
-            preload="metadata"
-            muted
-            playsInline
-            className="h-full w-full object-cover"
-            onError={() => setPreviewBroken(true)}
-          />
+          <PreviewStill src={`${projectFileUrl(doc, item.preview)}#t=0.5`} onError={() => setPreviewBroken(true)} />
         ) : (
           <div className="flex h-full w-full items-center justify-center bg-input text-text-dim">
             <ImageOff size={26} />
@@ -1198,16 +1233,30 @@ function DeleteDialog({
           }
         }}
       >
-        <p>This removes the recording from both buckets:</p>
+        <p>This removes the recording from the buckets:</p>
         <ul className="ml-4 list-disc space-y-1 font-mono text-[0.72rem] text-text">
           <li>raw: {item.rawPrefix}/</li>
-          <li>{project}: {item.prefix}/</li>
+          {item.prefix.startsWith("raw:") ? (
+            <li>
+              {project}: play/{item.prefix.slice("raw:".length)}/ (playable copy, if any)
+            </li>
+          ) : !item.prefix.startsWith("legacy:") ? (
+            <li>
+              {project}: {item.prefix}/
+            </li>
+          ) : null}
         </ul>
         <p>
           It disappears from this project for everyone, the publisher will not bring it back, and the station drops its
           local copy instead of uploading it again. The files stay in the buckets' version history for 90 days, so AWS
           can still restore them until then.
         </p>
+        {item.upload === "pending" && (
+          <p className="text-amber-300">
+            The station has not finished uploading this take. If it uploads it later, the take stays out of this project
+            and out of the delivery, but the files land in the raw bucket again.
+          </p>
+        )}
         <label className="flex flex-col gap-1">
           <span>
             Type the session id <span className="font-mono text-text">{item.session}</span> to confirm
