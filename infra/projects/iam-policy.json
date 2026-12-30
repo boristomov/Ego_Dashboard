@@ -17,7 +17,7 @@
       ]
     },
     {
-      "Sid": "ReadTakeMetadataAndPreviews",
+      "Sid": "ReadTakePreviewsAndVideos",
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": [
@@ -26,6 +26,8 @@
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/monitor_clip.json",
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/thumb.jpg",
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/take.json",
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/left.mp4",
+        "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/*/right.mp4",
         "arn:aws:s3:::egodata-raw-prod-854929212137-us-west-2-an/_monitor/*"
       ]
     }

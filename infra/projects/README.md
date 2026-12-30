@@ -195,5 +195,14 @@ keeps a playable copy of each station take's left eye:
 - **IAM:** `apply-iam-2026-12c.sh` adds PutObject on `projects/*/play/*` to the
   Worker's user. Without it playback still works; copies are logged under
   `failed` in `state.json`.
+- **Older layout:** for `legacy:<Task>/<session>/` takes `/file` opens the small
+  files and the left and right videos, for team grants only. They have no playable
+  copy, so they stop playing once the raw bucket archives them (30 days).
+  `apply-iam-2026-12e.sh` gives the Worker's user that read access, as a managed
+  policy: its inline policies share a 2,048-character limit and are nearly full
+  (`apply-iam-2026-12b.sh` no longer fits). Without it those takes show 0 s, no
+  picture and no video.
+- **Deleting a station take:** the tombstone is `_deleted/<raw folder>.json`; a
+  take its station uploads afterwards stays out of the project.
 - **Cost:** about 6 GB per recorded hour (left eye only), cents per recorded
   hour per month in Intelligent-Tiering.

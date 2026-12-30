@@ -525,6 +525,17 @@ async function freshCardEntries(env, project, index) {
     return [];
   }
   const known = new Map((index.clips || []).filter((e) => e.source === "card").map((e) => [e.clip_id, e]));
+  // A take deleted in the browser whose station uploads it (again) afterwards:
+  // its tombstone keeps it out. One listing, only when there is a new card.
+  const isNew = (o) => !known.get(o.key.split("/").slice(-2, -1)[0]);
+  if (cards.some(isNew)) {
+    try {
+      const gone = new Set((await listObjects({ ...creds(env), bucket: env.RAW_BUCKET }, `_deleted/p/${project}/`, null, 2)).objects.map((o) => o.key));
+      cards = cards.filter((o) => !isNew(o) || !gone.has(`_deleted/${o.key.replace(/\/take\.json$/, "")}.json`));
+    } catch {
+      // unreadable: show the card rather than hide a take
+    }
+  }
   // Thumbnails and previews that arrived after the card: known from the listing, no reads needed.
   const media = cards
     .map((o) => ({ e: known.get(o.key.split("/").slice(-2, -1)[0]), o }))
@@ -732,7 +743,8 @@ const LEGACY_HOT_DAYS = 14;
 const LEGACY_NEEDED = ["left.mp4", "right.mp4", "metadata.json"];
 const LEGACY_SESSION_RE = /^\d{8}_\d{6}$/;
 // What /file may open from a legacy take folder, for team grants only.
-const LEGACY_FILES = new Set(["monitor_clip.webm", "monitor_clip.json", "thumb.jpg", "metadata.json"]);
+// The full videos too, so the team can review the whole take, not only the snippet.
+const LEGACY_FILES = new Set(["monitor_clip.webm", "monitor_clip.json", "thumb.jpg", "metadata.json", "left.mp4", "right.mp4"]);
 const legacyState = { tasks: null, tasksAt: 0, scannedAt: {} };
 
 function legacySince(env, id) {
@@ -850,6 +862,12 @@ export function metaSource(objects) {
   if (names.has("take.json")) return ["take.json", true];
   if (names.has("monitor_clip.json")) return ["monitor_clip.json", true];
   return [null, false];
+}
+
+/** Raw take folders whose tombstone (_deleted/<folder>.json) is not in the listing. Pure, for the self-test. */
+export function withoutDeleted(folders, tombstones) {
+  const gone = new Set(tombstones);
+  return folders.filter((p) => !gone.has(`_deleted/${p}.json`));
 }
 
 /** Whether a re-read entry says anything its stored version does not. Pure, for the self-test. */
@@ -1002,7 +1020,13 @@ async function freshLegacyEntries(env, id, index, nowMs = Date.now()) {
     }));
     const found = [...new Set([...report.keys(), ...listed.flat()].map((p) => p.replace(/\/+$/, "")))]
       .filter((p) => LEGACY_SESSION_RE.test(p.split("/")[1] || "") && p.split("/")[1] >= since);
-    const fresh = found.filter((p) => !known.has(p)).sort((a, b) => b.split("/")[1].localeCompare(a.split("/")[1])).slice(0, LEGACY_NEW_MAX);
+    let unknown = found.filter((p) => !known.has(p));
+    if (unknown.length) {
+      // Deleted in the browser while its station was still uploading: stays out.
+      const gone = await listObjects(c, "_deleted/", null, 2).then((l) => l.objects.map((o) => o.key)).catch(() => []);
+      unknown = withoutDeleted(unknown, gone);
+    }
+    const fresh = unknown.sort((a, b) => b.split("/")[1].localeCompare(a.split("/")[1])).slice(0, LEGACY_NEW_MAX);
     // Every take that is not final gets its turn, those still at 0 s before the
     // others: always re-reading the newest two left finished takes at 0 s for hours.
     const room = LEGACY_READ_MAX - fresh.length;
@@ -1273,6 +1297,31 @@ async function stats(env, ctx, who, from, to, onlyOperator) {
 // ---------------------------------------------------------------------------
 
 const SESSION_RE = /^\d{8}_\d{6}$/;
+const TAKE_ID_RE = /^R\d{2}-\d{8}T\d{6}Z$/;
+
+/**
+ * Where a take that came straight from a station lives, or null: its raw folder
+ * (p/<project>/<date>/<takeId> for a take card, <task>/<session> for a legacy
+ * upload) and, for a card, the folder of its playable copy. Nothing about the
+ * entry may disagree with the folder it names. Pure, for the self-test.
+ */
+export function stationFolders(project, entry) {
+  if (!ID_RE.test(project || "") || !entry) return null;
+  const prefix = String(entry.prefix || "").replace(/\/+$/, "");
+  if (entry.source === "card" && prefix.startsWith("raw:")) {
+    const m = /^(\d{4}-\d\d-\d\d)\/([^/]+)$/.exec(prefix.slice(4));
+    if (!m || !TAKE_ID_RE.test(m[2]) || m[2] !== entry.clip_id || m[2] !== entry.session) return null;
+    return { raw: `p/${project}/${m[1]}/${m[2]}`, play: `projects/${project}/play/${m[1]}/${m[2]}`, session: m[2] };
+  }
+  if (entry.source === "raw" && prefix.startsWith("legacy:")) {
+    const rel = prefix.slice("legacy:".length);
+    const parts = rel.split("/");
+    if (parts.length !== 2 || rel !== String(entry.raw_prefix || "").replace(/\/+$/, "")) return null;
+    if (!legacyTaskFolder(`${parts[0]}/`) || parts[0].includes("..") || !SESSION_RE.test(parts[1]) || parts[1] !== entry.session) return null;
+    return { raw: rel, play: null, session: parts[1] };
+  }
+  return null;
+}
 
 /**
  * The two folders deleting `entry` of project `project` removes, or null if
@@ -1282,6 +1331,11 @@ const SESSION_RE = /^\d{8}_\d{6}$/;
  */
 export function deleteTargets(project, entry) {
   if (!ID_RE.test(project || "") || !entry) return null;
+  // A station take (not packaged yet): its raw folder, plus a card's playable copy.
+  if (entry.source === "card" || entry.source === "raw") {
+    const st = stationFolders(project, entry);
+    return st ? { raw: st.raw, prefix: st.play, session: st.session, piece: false } : null;
+  }
   const session = String(entry.session || "");
   const raw = String(entry.raw_prefix || "").replace(/\/+$/, "");
   const prefix = String(entry.prefix || "").replace(/\/+$/, "");
@@ -1543,13 +1597,19 @@ async function readDelivery(env, id) {
  * without a delivery list) and none of the internal fields; an admin gets everything,
  * each entry marked in_delivery. Pure, for the self-test.
  */
-export function viewIndex(index, delivery, admin) {
+export function viewIndex(index, delivery, admin, project = index.project) {
   const field = index.clips ? "clips" : index.sessions ? "sessions" : null;
   if (!field) return index;
   const chosen = delivery ? new Set(delivery) : null;
   const list = index[field] || [];
   if (admin) {
-    return { ...index, [field]: list.map((e) => ({ ...e, in_delivery: chosen ? chosen.has(entryId(e)) : true })) };
+    return {
+      ...index,
+      [field]: list.map((e) => {
+        const st = !e.raw_prefix && e.source === "card" ? stationFolders(project, e) : null;
+        return { ...e, ...(st ? { raw_prefix: st.raw } : {}), in_delivery: chosen ? chosen.has(entryId(e)) : true };
+      }),
+    };
   }
   // Without a delivery list a client sees every published entry, but never a
   // take that arrived straight from a station: those need choosing first.
@@ -1565,10 +1625,11 @@ function deletesConfigured(env) {
 }
 
 /**
- * Delete one recording everywhere: a tombstone at raw _deleted/<task>/<session>.json
- * goes first (the publisher skips it and stations neither re-upload nor keep it),
- * then every object of the take in the raw bucket and of its delivery folder in
- * the project, then its index entry.
+ * Delete one recording everywhere: a tombstone at raw _deleted/<raw folder>.json
+ * goes first (the publisher skips it, stations drop an uploaded copy instead of
+ * uploading it again, and a card a station rewrites later stays out of the
+ * project), then every object of the take in the raw bucket and of its delivery
+ * folder or playable copy in the project, then its index entry.
  */
 async function deleteRecording(env, project, item, who) {
   const { index, missing } = await readIndex(env, project);
@@ -1587,7 +1648,7 @@ async function deleteRecording(env, project, item, who) {
   await putJson(raw, tombstone, record);
 
   const rawKeys = t.piece ? [] : (await listKeys(raw, t.raw)).filter((k) => k.startsWith(`${t.raw}/`));
-  const projectKeys = (await listKeys(processed, t.prefix)).filter((k) => k.startsWith(`${t.prefix}/`));
+  const projectKeys = t.prefix ? (await listKeys(processed, t.prefix)).filter((k) => k.startsWith(`${t.prefix}/`)) : [];
   await deleteKeys(raw, rawKeys);
   await deleteKeys(processed, projectKeys);
 
@@ -1756,7 +1817,7 @@ export default {
           }
         }
         if (!(stored.clips || stored.sessions || []).length) return json({ error: "this project has nothing published yet" }, 404);
-        const index = viewIndex(stored, await readDelivery(env, id), who.admin);
+        const index = viewIndex(stored, await readDelivery(env, id), who.admin, id);
         const exp = Math.floor(Date.now() / 1000) + GRANT_TTL_S;
         const grant = await mint({ kind: "grant", p: id, sub: who.who, exp, ...(who.admin ? { adm: true } : {}) }, env.CLIENT_TOKEN_SECRET);
         const tasks = who.admin ? await readTasks(env, id) : undefined;

@@ -7,6 +7,7 @@ import { useAuth } from "../context/Auth";
 const SPEEDS = [1, 1.5, 2] as const;
 const SPEED_KEY = "ego_review_speed";
 const QUALITY_KEY = "ego_play_quality";
+const MAX_RETRIES = 4;
 
 function savedQuality(): "full" | "light" {
   try {
@@ -26,8 +27,8 @@ function savedSpeed(): number {
 }
 
 export function VideoPlayerModal({
-  src,
-  fullSrc,
+  src: srcNow,
+  fullSrc: fullSrcNow,
   downloadSrc,
   downloadBytes = 0,
   title,
@@ -56,6 +57,9 @@ export function VideoPlayerModal({
   fallbackNote?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  // The addresses this player opened with. The page behind it refreshes, and a new
+  // address for the same file would make the video start over.
+  const [{ src, fullSrc }] = useState({ src: srcNow, fullSrc: fullSrcNow });
   const { requestAccess, chargeDownload } = useAccessGate();
   const logDownload = useDownloadLog();
   const { isAdmin } = useAuth();
@@ -70,6 +74,13 @@ export function VideoPlayerModal({
   const playSrc = wantFull && !fullFailed ? fullSrc : src;
   const showNote = (fullFailed || (fullOnly && !fullSrc)) && !!fallbackNote;
   const resumeAt = useRef<number | null>(null);
+  // A full video that did load and then broke off (a network hiccup) goes on from
+  // where it was, a few times, before the short preview stands in for it.
+  const loadedFull = useRef(false);
+  const retries = useRef(0);
+  const lastRetryAt = useRef(0);
+  const retryTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retryTimer.current), []);
   const chooseQuality = (q: "full" | "light") => {
     if (q === quality) return;
     resumeAt.current = videoRef.current?.currentTime ?? null;
@@ -240,10 +251,25 @@ export function VideoPlayerModal({
             controls
             autoPlay
             playsInline
-            onError={() => {
-              if (playSrc === fullSrc && fullSrc !== src) setFullFailed(true);
+            onError={(e) => {
+              if (playSrc !== fullSrc) return;
+              const v = e.currentTarget;
+              if (loadedFull.current && retries.current < MAX_RETRIES) {
+                retries.current += 1;
+                resumeAt.current = v.currentTime || resumeAt.current;
+                retryTimer.current = window.setTimeout(() => {
+                  v.load();
+                  void v.play().catch(() => {});
+                }, 1000 * retries.current);
+              } else if (fullSrc !== src) setFullFailed(true);
+            }}
+            onTimeUpdate={(e) => {
+              // Playing well again after a retry: later hiccups get their own.
+              if (retries.current && resumeAt.current == null && e.currentTarget.currentTime > lastRetryAt.current + 30) retries.current = 0;
             }}
             onLoadedMetadata={(e) => {
+              if (playSrc === fullSrc) loadedFull.current = true;
+              lastRetryAt.current = resumeAt.current ?? 0;
               e.currentTarget.playbackRate = speed;
               if (resumeAt.current != null) {
                 e.currentTarget.currentTime = resumeAt.current;

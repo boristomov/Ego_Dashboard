@@ -6,7 +6,7 @@
 // environment it also reads a real project index through the router
 // (read-only), and with PROBE_PROJECT=<id> picks that project.
 import crypto from "node:crypto";
-import worker, { caller, cardEntry, compactIntegrity, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardMedia, earlyMeta, legacyChanged, metaSource, takeTurns, unseenReports, cardFact, monthsBetween, clientProjects, deleteTargets, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
+import worker, { caller, cardEntry, compactIntegrity, legacyEntry, legacyKey, legacyPlan, legacyTaskFolder, mergeLegacy, cardMedia, earlyMeta, legacyChanged, metaSource, takeTurns, unseenReports, cardFact, monthsBetween, clientProjects, deleteTargets, stationFolders, withoutDeleted, docName, fileKey, mergeCards, mint, playDays, playKey, playTodo, projectsFromRegistry, prunePlayState, rawKey, relabelEntry, siteRelabelEntry, COLLECTION_SITES, signGet, signS3, verify, viewIndex } from "./worker.js";
 
 let failed = 0;
 const check = (ok, name) => {
@@ -108,6 +108,37 @@ const req = (path, init = {}, token) =>
   check(fileKey("wirestock", "projects/samples/x.json") === "projects/wirestock/projects/samples/x.json",
     "another project's key stays inside this project's folder");
   check(fileKey("../x", "a") === null, "project id is checked");
+}
+
+// ---- deleting a take straight from a station (card or legacy upload) ----
+{
+  const card = { clip_id: "R02-20261210T033759Z", session: "R02-20261210T033759Z", source: "card", prefix: "raw:2026-12-10/R02-20261210T033759Z", raw_prefix: null };
+  const t = deleteTargets("wirestock-my", card);
+  check(t?.raw === "p/wirestock-my/2026-12-10/R02-20261210T033759Z" && t.prefix === "projects/wirestock-my/play/2026-12-10/R02-20261210T033759Z" && !t.piece,
+    "a card take: its raw folder and its playable copy");
+  check(deleteTargets("wirestock-my", { ...card, prefix: "raw:2026-12-10" }) === null, "never a whole day");
+  check(deleteTargets("wirestock-my", { ...card, prefix: "raw:2026-12-10/R02-20261210T000000Z" }) === null, "the folder must be this take");
+  check(deleteTargets("wirestock-my", { ...card, prefix: "raw:2026-12-10/R02-20261210T033759Z/left.mp4" }) === null, "never a single file path");
+  check(deleteTargets("wirestock-my", { ...card, prefix: "raw:../R02-20261210T033759Z" }) === null, "no climbing out");
+  check(deleteTargets("wirestock-my", { ...card, session: "R02-20261210T000000Z" }) === null, "entry and folder must agree");
+  check(deleteTargets("wirestock-my", { ...card, source: undefined }) === null, "a card prefix without the card source is refused");
+  const legacy = { clip_id: "R00-20261206T040315Z", session: "20261206_040315", source: "raw", prefix: "legacy:Washing Dishes/20261206_040315",
+    raw_prefix: "Washing Dishes/20261206_040315" };
+  const l = deleteTargets("wirestock-my", legacy);
+  check(l?.raw === "Washing Dishes/20261206_040315" && l.prefix === null, "a legacy take: its raw folder only");
+  check(deleteTargets("wirestock-my", { ...legacy, raw_prefix: "Washing Dishes/20261206_000000" }) === null, "legacy: prefix and raw folder must agree");
+  check(deleteTargets("wirestock-my", { ...legacy, prefix: "legacy:_deleted/20261206_040315", raw_prefix: "_deleted/20261206_040315" }) === null, "legacy: never a system folder");
+  check(deleteTargets("wirestock-my", { ...legacy, prefix: "legacy:Washing Dishes", raw_prefix: "Washing Dishes" }) === null, "legacy: never a whole task");
+  check(stationFolders("wirestock-my", { clip_id: "TAI-R02-20261201T080947Z", prefix: "projects/wirestock-my/clips/TAI-R02-20261201T080947Z" }) === null,
+    "a packaged clip is not a station take");
+  const adm = viewIndex({ project: "wirestock-my", clips: [card, legacy] }, null, true, "wirestock-my");
+  check(adm.clips[0].raw_prefix === "p/wirestock-my/2026-12-10/R02-20261210T033759Z" && adm.clips[1].raw_prefix === legacy.raw_prefix,
+    "admins see a card take's raw folder (Delete is enabled on it)");
+  check(!("raw_prefix" in viewIndex({ project: "wirestock-my", clips: [card] }, [card.clip_id], false).clips[0]), "clients never see it");
+  check(legacyKey("legacy:Washing Dishes/20261206_040315/left.mp4") === "Washing Dishes/20261206_040315/left.mp4", "a legacy take's full video can be opened");
+  check(legacyKey("legacy:Washing Dishes/20261206_040315/frames.csv") === null, "other legacy files stay closed");
+  check(withoutDeleted(["Washing Dishes/20261206_040315", "Washing Dishes/20261206_050000"], ["_deleted/Washing Dishes/20261206_040315.json", "_deleted/p/wirestock-my/x.json"]).join() === "Washing Dishes/20261206_050000",
+    "a deleted take a station uploads later stays out of the project");
 }
 
 // ---- what a delete may touch ----
@@ -390,7 +421,8 @@ if (process.env.LIVE_DELETE === "1" && process.env.RAW_BUCKET) {
     "never system folders, p/, TEST or nested paths");
   check(legacyKey("legacy:Washing Dishes/20261205_034804/monitor_clip.webm") === "Washing Dishes/20261205_034804/monitor_clip.webm",
     "a take's preview clip is a legacy key");
-  check(legacyKey("legacy:Washing Dishes/20261205_034804/left.mp4") === null, "but not its full video");
+  check(legacyKey("legacy:Washing Dishes/20261205_034804/left.mp4") === "Washing Dishes/20261205_034804/left.mp4", "and its full video (team grants only)");
+  check(legacyKey("legacy:Washing Dishes/20261205_034804/imu.csv") === null, "but not its other files");
   check(legacyKey("legacy:_registry/20261205_034804/metadata.json") === null && legacyKey("legacy:../x/20261205_034804/thumb.jpg") === null
     && legacyKey("legacy:Washing Dishes/notasession/thumb.jpg") === null, "nor system folders, climbing or non-sessions");
 
